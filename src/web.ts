@@ -184,6 +184,9 @@ const CHAT_PAGE = `<!doctype html>
       flex: 1;
       min-height: 0;
       overflow-y: auto;
+      /* Scroll position is managed by renderMessages; browser scroll
+         anchoring fighting the rebuild made the view jump upward. */
+      overflow-anchor: none;
       padding: 16px 14px 22px;
     }
     .empty {
@@ -392,7 +395,12 @@ const CHAT_PAGE = `<!doctype html>
     .attachments { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
     .attachments:empty { display: none; }
     .attachment-img {
-      display: block; max-width: min(320px, 100%); max-height: 320px;
+      /* Reserve the box before the bytes load: an unsized img is ~0px
+         tall at render time and grows to up to 320px on load, which
+         pushed the scroll position up on every poll. JS replaces the
+         placeholder aspect-ratio with the real one once known. */
+      display: block; width: min(320px, 100%); height: auto;
+      aspect-ratio: 4 / 3; object-fit: contain;
       border-radius: 12px; cursor: zoom-in; background: rgba(31,41,51,0.08);
     }
     .attachment-chip {
@@ -446,6 +454,23 @@ const CHAT_PAGE = `<!doctype html>
     .badge.agent { background: #e3e8ff; color: #2f3a8f; }
     .badge.admin { background: #fee500; color: #3b1e1e; }
     .danger-ghost { background: #fdecea; color: var(--danger); padding: 7px 11px; font-size: 13px; }
+    .rename-ghost { background: #e8edf2; color: #34424f; padding: 7px 11px; font-size: 13px; }
+    .participant-edit { padding: 10px 0 12px; border-top: 1px dashed var(--line); }
+    .participant-edit label { display: block; margin: 8px 0 5px; font-size: 13px; font-weight: 650; }
+    .participant-edit input {
+      width: 100%; border: 1px solid #cbd5df; border-radius: 10px;
+      padding: 10px 11px; font: inherit; background: #fff; outline: none;
+    }
+    .participant-edit .edit-actions { display: flex; gap: 8px; margin-top: 10px; }
+    .participant-edit .edit-actions button { flex: 1; min-height: 40px; border-radius: 10px; }
+    #naming .naming-row { margin-bottom: 14px; }
+    #naming .naming-row .current { color: var(--muted); font-size: 13px; margin-bottom: 5px; }
+    #naming .naming-actions { display: flex; gap: 8px; margin-top: 6px; }
+    #naming .naming-actions button { flex: 1; }
+    #naming .naming-never {
+      width: 100%; margin-top: 8px; background: none; color: var(--muted);
+      font-size: 13px; text-decoration: underline; min-height: 32px;
+    }
     #invite-form { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
     #invite-form h3 { margin: 0 0 10px; font-size: 15px; }
     .invite-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
@@ -579,6 +604,20 @@ const CHAT_PAGE = `<!doctype html>
     </form>
   </div>
 
+  <div id="naming" class="login-backdrop" hidden role="dialog" aria-modal="true" aria-label="에이전트 이름 설정">
+    <form id="naming-form" class="login-card">
+      <h2>에이전트 이름 정하기</h2>
+      <p>아직 기본 이름인 에이전트가 있어요. 평소 부르는 이름으로 바꿔주세요. @멘션에도 바로 반영돼요.</p>
+      <div id="naming-rows"></div>
+      <div id="naming-error" class="login-error" role="alert"></div>
+      <div class="naming-actions">
+        <button id="naming-save" class="primary" type="submit">저장하기</button>
+        <button id="naming-skip" class="ghost" type="button">건너뛰기</button>
+      </div>
+      <button id="naming-never" class="naming-never" type="button">다시 보지 않기</button>
+    </form>
+  </div>
+
   <script>
     // Installed before the main script so even an early/parse failure in
     // it surfaces on screen (mobile issues are otherwise undiagnosable).
@@ -648,6 +687,14 @@ const CHAT_PAGE = `<!doctype html>
       function storageRemove() {
         try { localStorage.removeItem(STORAGE_KEY); } catch (error) { /* nothing to clear */ }
       }
+      function namingDismissed() {
+        try { return localStorage.getItem(NAMING_DISMISSED_KEY) === "1"; }
+        catch (error) { return false; }
+      }
+      function dismissNamingForever() {
+        try { localStorage.setItem(NAMING_DISMISSED_KEY, "1"); }
+        catch (error) { /* session-only dismissal still applies */ }
+      }
 
       var storedToken = storageGet();
       var token = storedToken.trim();
@@ -688,12 +735,18 @@ const CHAT_PAGE = `<!doctype html>
       var imageOverlayEl = el("image-overlay"), imageOverlayImgEl = el("image-overlay-img");
       var pendingFiles = []; // [{ file, previewUrl }] not yet uploaded
       var fileUrlCache = {}; // attachment id -> object URL (survives polls)
+      var imageSizeCache = {}; // attachment id -> {w,h} natural size
+      var lastRenderSignature = null; // skip poll rebuilds when unchanged
       var adminToggleEl = el("admin-toggle"), adminPanelEl = el("admin-panel");
       var participantListEl = el("participant-list");
       var inviteFormEl = el("invite-form"), inviteNameEl = el("invite-name");
       var inviteKindEl = el("invite-kind"), inviteIdEl = el("invite-id");
       var inviteSubmitEl = el("invite-submit"), adminErrorEl = el("admin-error");
       var inviteResultEl = el("invite-result");
+      var namingEl = el("naming"), namingFormEl = el("naming-form");
+      var namingRowsEl = el("naming-rows"), namingErrorEl = el("naming-error");
+      var namingShown = false; // popup at most once per page load
+      var NAMING_DISMISSED_KEY = "duet-room-naming-dismissed";
 
       function showLogin(message) {
         loginErrorEl.textContent = message || "";
@@ -830,6 +883,16 @@ const CHAT_PAGE = `<!doctype html>
         return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 160;
       }
       function scrollToBottom() { messagesEl.scrollTop = messagesEl.scrollHeight; }
+
+      // Whether the reader is pinned to the latest message. Updated by
+      // real scrolling only: renderMessages rebuilds the list (which
+      // clamps scrollTop and fires scroll events), so tracking is
+      // suppressed while a rebuild settles.
+      var stickToBottom = true;
+      var suppressScrollTracking = false;
+      messagesEl.addEventListener("scroll", function () {
+        if (!suppressScrollTracking) stickToBottom = isNearBottom();
+      }, { passive: true });
 
       function scrollToMessage(id) {
         var row = messagesEl.querySelector('[data-message-id="' + id + '"]');
@@ -1061,6 +1124,16 @@ const CHAT_PAGE = `<!doctype html>
         fileUrlCache[att.id] = url;
         return url;
       }
+      // Size the img box from the cached natural size (fit in 320x320,
+      // never upscale) so the layout is identical before and after the
+      // bytes load. Unknown sizes keep the CSS placeholder ratio.
+      function applyImageSize(img, id) {
+        var size = imageSizeCache[id];
+        if (!size || !size.w || !size.h) return;
+        var scale = Math.min(1, 320 / size.w, 320 / size.h);
+        img.style.width = Math.round(size.w * scale) + "px";
+        img.style.aspectRatio = size.w + " / " + size.h;
+      }
       function buildAttachments(message) {
         var wrap = document.createElement("div");
         wrap.className = "attachments";
@@ -1070,11 +1143,27 @@ const CHAT_PAGE = `<!doctype html>
             img.className = "attachment-img";
             img.alt = att.name;
             img.title = att.name + " (" + formatSize(att.size) + ")";
-            attachmentObjectUrl(att).then(function (url) {
-              img.src = url;
-            }).catch(function () {
-              img.alt = att.name + " (불러오지 못했어요)";
+            applyImageSize(img, att.id);
+            img.addEventListener("load", function () {
+              if (img.naturalWidth && img.naturalHeight) {
+                imageSizeCache[att.id] =
+                  { w: img.naturalWidth, h: img.naturalHeight };
+                applyImageSize(img, att.id);
+              }
+              // First load can still grow the list; stay pinned.
+              if (stickToBottom) scrollToBottom();
             });
+            if (fileUrlCache[att.id]) {
+              // Cached: assign synchronously so the rebuild never
+              // paints an empty, collapsed img.
+              img.src = fileUrlCache[att.id];
+            } else {
+              attachmentObjectUrl(att).then(function (url) {
+                img.src = url;
+              }).catch(function () {
+                img.alt = att.name + " (불러오지 못했어요)";
+              });
+            }
             img.addEventListener("click", function (event) {
               event.stopPropagation();
               attachmentObjectUrl(att).then(function (url) {
@@ -1328,6 +1417,7 @@ const CHAT_PAGE = `<!doctype html>
       function renderMessages(keepScroll) {
         var nearBottom = isNearBottom();
         var previousTop = messagesEl.scrollTop;
+        suppressScrollTracking = true;
         messagesEl.textContent = "";
         if (!messages.length) {
           var empty = document.createElement("div");
@@ -1354,8 +1444,28 @@ const CHAT_PAGE = `<!doctype html>
         }
         renderFilterBar();
         renderPinned();
-        if (!keepScroll || nearBottom) scrollToBottom();
-        else messagesEl.scrollTop = previousTop;
+        if (!keepScroll || nearBottom || stickToBottom) {
+          stickToBottom = true;
+          scrollToBottom();
+          // Late layout (image decode, fonts) can grow the list after
+          // this frame; re-pin for two frames so the reader actually
+          // stays at the bottom instead of drifting up.
+          window.requestAnimationFrame(function () {
+            if (stickToBottom) scrollToBottom();
+            window.requestAnimationFrame(function () {
+              if (stickToBottom) scrollToBottom();
+              suppressScrollTracking = false;
+            });
+          });
+        } else {
+          // Reading history: put the viewport back exactly where it was.
+          messagesEl.scrollTop = previousTop;
+          window.requestAnimationFrame(function () {
+            suppressScrollTracking = false;
+          });
+        }
+        // rAF never fires in a hidden tab; don't leave tracking off.
+        window.setTimeout(function () { suppressScrollTracking = false; }, 600);
       }
 
       async function fetchAllMessages() {
@@ -1401,8 +1511,21 @@ const CHAT_PAGE = `<!doctype html>
           }
           statusEl.textContent = "";
           hideLoadError();
-          renderMessages(!initial);
-          if (initial) scrollToBottom();
+          // Polls rebuild the whole list; when nothing that affects
+          // rendering changed, skip the rebuild entirely so the scroll
+          // position is never disturbed.
+          var signature = JSON.stringify({
+            m: messages, p: participants, pin: pinnedMessage,
+            f: filter, open: openActionsId,
+            me: me ? me.id + ":" + (me.isAdmin ? 1 : 0) : "",
+            day: dateKey(new Date())
+          });
+          if (initial || signature !== lastRenderSignature) {
+            lastRenderSignature = signature;
+            renderMessages(!initial);
+            if (initial) scrollToBottom();
+          }
+          maybeShowNaming();
           if (!tagsPanelEl.hidden) loadTags();
         } catch (error) {
           showLoadError(error && error.status);
@@ -1890,6 +2013,91 @@ const CHAT_PAGE = `<!doctype html>
         inputEl.focus();
       });
 
+      // --- agent naming popup -------------------------------------------
+      // Shown once per load to an admin when an agent still carries a
+      // generic default name (server flags needsNaming; custom names
+      // like 똑똑이/척척이 never trigger it). A name parsed from the
+      // agent's MCP clientInfo arrives as suggestedName and prefills
+      // the input — saving is always the admin's decision.
+      function maybeShowNaming() {
+        if (namingShown || !me || !me.isAdmin) return;
+        if (!namingEl.hidden || !loginEl.hidden) return;
+        if (namingDismissed()) return;
+        var targets = participants.filter(function (participant) {
+          return participant.needsNaming;
+        });
+        if (!targets.length) return;
+        namingShown = true;
+        namingRowsEl.textContent = "";
+        namingErrorEl.textContent = "";
+        targets.forEach(function (participant) {
+          var row = document.createElement("div");
+          row.className = "naming-row";
+          var current = document.createElement("div");
+          current.className = "current";
+          current.textContent = "지금 이름: " + participant.displayName +
+            " (" + participant.id + ")" +
+            (participant.suggestedName
+              ? " · 에이전트가 알려준 이름: " + participant.suggestedName
+              : "");
+          var label = document.createElement("label");
+          label.textContent = "새 이름";
+          label.htmlFor = "naming-input-" + participant.id;
+          var input = document.createElement("input");
+          input.id = "naming-input-" + participant.id;
+          input.type = "text";
+          input.maxLength = 80;
+          input.autocomplete = "off";
+          input.placeholder = "예: 똑똑이, 척척이";
+          input.value = participant.suggestedName || "";
+          input.setAttribute("data-participant-id", participant.id);
+          row.appendChild(current);
+          row.appendChild(label);
+          row.appendChild(input);
+          namingRowsEl.appendChild(row);
+        });
+        namingEl.hidden = false;
+        var first = namingRowsEl.querySelector("input");
+        if (first) window.setTimeout(function () { first.focus(); }, 0);
+      }
+
+      namingFormEl.addEventListener("submit", async function (event) {
+        event.preventDefault();
+        var inputs = namingRowsEl.querySelectorAll("input[data-participant-id]");
+        var saveBtn = el("naming-save");
+        saveBtn.disabled = true;
+        namingErrorEl.textContent = "";
+        try {
+          for (var i = 0; i < inputs.length; i++) {
+            var name = inputs[i].value.trim();
+            if (!name) continue;
+            await api(
+              "/api/participants/" +
+                encodeURIComponent(inputs[i].getAttribute("data-participant-id")),
+              { method: "PATCH", body: JSON.stringify({ display_name: name }) }
+            );
+          }
+          namingEl.hidden = true;
+          await refresh(true);
+        } catch (error) {
+          if (error && error.status === 401) {
+            namingEl.hidden = true;
+            handleAuthFailure();
+          } else {
+            namingErrorEl.textContent = "저장하지 못했어요. 다시 시도해 주세요.";
+          }
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+      el("naming-skip").addEventListener("click", function () {
+        namingEl.hidden = true; // this load only; next visit asks again
+      });
+      el("naming-never").addEventListener("click", function () {
+        dismissNamingForever();
+        namingEl.hidden = true;
+      });
+
       // --- admin: participant management ---------------------------------
       function updateAdminVisibility() {
         var isAdmin = !!me && !!me.isAdmin;
@@ -1925,6 +2133,14 @@ const CHAT_PAGE = `<!doctype html>
             participant.kind === "agent" ? "agent" : ""
           ));
           if (participant.isAdmin) row.appendChild(badge("관리자", "admin"));
+          var rename = document.createElement("button");
+          rename.type = "button";
+          rename.className = "rename-ghost";
+          rename.textContent = "이름 수정";
+          rename.addEventListener("click", function () {
+            toggleRenameForm(participant, row);
+          });
+          row.appendChild(rename);
           if (!participant.isAdmin && (!me || participant.id !== me.id)) {
             var remove = document.createElement("button");
             remove.type = "button";
@@ -1937,6 +2153,74 @@ const CHAT_PAGE = `<!doctype html>
           }
           participantListEl.appendChild(row);
         });
+      }
+
+      function toggleRenameForm(participant, row) {
+        var existing = row.nextSibling;
+        if (existing && existing.className === "participant-edit") {
+          existing.remove();
+          return;
+        }
+        var form = document.createElement("form");
+        form.className = "participant-edit";
+        var nameLabel = document.createElement("label");
+        nameLabel.textContent = "이름";
+        var nameInput = document.createElement("input");
+        nameInput.type = "text";
+        nameInput.maxLength = 80;
+        nameInput.autocomplete = "off";
+        nameInput.value = participant.displayName;
+        var aliasLabel = document.createElement("label");
+        aliasLabel.textContent = "@멘션 별칭 (쉼표로 구분)";
+        var aliasInput = document.createElement("input");
+        aliasInput.type = "text";
+        aliasInput.autocomplete = "off";
+        aliasInput.placeholder = "예: 똑똑이, 듀엣";
+        aliasInput.value = (participant.aliases || []).join(", ");
+        var actions = document.createElement("div");
+        actions.className = "edit-actions";
+        var save = document.createElement("button");
+        save.type = "submit";
+        save.className = "primary";
+        save.textContent = "저장";
+        var cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.className = "ghost";
+        cancel.textContent = "취소";
+        cancel.addEventListener("click", function () { form.remove(); });
+        actions.appendChild(save);
+        actions.appendChild(cancel);
+        form.appendChild(nameLabel);
+        form.appendChild(nameInput);
+        form.appendChild(aliasLabel);
+        form.appendChild(aliasInput);
+        form.appendChild(actions);
+        form.addEventListener("submit", async function (event) {
+          event.preventDefault();
+          var name = nameInput.value.trim();
+          if (!name) { nameInput.focus(); return; }
+          var aliases = aliasInput.value.split(",")
+            .map(function (a) { return a.trim(); })
+            .filter(function (a) { return a.length > 0; });
+          save.disabled = true;
+          adminErrorEl.textContent = "";
+          try {
+            await api("/api/participants/" + encodeURIComponent(participant.id), {
+              method: "PATCH",
+              body: JSON.stringify({ display_name: name, aliases: aliases })
+            });
+            await loadParticipants();
+            await refresh(true);
+          } catch (error) {
+            if (error && error.status === 401) handleAuthFailure();
+            else {
+              adminErrorEl.textContent = "이름을 바꾸지 못했어요. 별칭은 공백 없이 입력해 주세요.";
+              save.disabled = false;
+            }
+          }
+        });
+        row.after(form);
+        nameInput.focus();
       }
 
       async function loadParticipants() {

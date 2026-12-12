@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS participants (
   kind         TEXT NOT NULL CHECK (kind IN ('human', 'agent')),
   is_admin     INTEGER NOT NULL DEFAULT 0, -- 1 = can invite/remove participants
   aliases      TEXT NOT NULL DEFAULT '[]', -- JSON array of @mention aliases
+  suggested_name TEXT,                   -- MCP clientInfo name suggestion (admin confirms)
   token_hash   TEXT NOT NULL UNIQUE,      -- hex SHA-256 of the bearer token
   created_at   TEXT NOT NULL DEFAULT (datetime('now')),
   deleted_at   TEXT                        -- tombstone: removed, messages kept
@@ -82,3 +83,23 @@ CREATE TABLE IF NOT EXISTS attachments (
 
 CREATE INDEX IF NOT EXISTS idx_attachments_message
   ON attachments (message_id);
+
+-- Telegram approval flow (v0.8.0): an agent creates a pending
+-- approval, the human taps 승인/재검토/거절 in Telegram, and the
+-- decision lands here for the agent to poll (src/approvals.ts).
+CREATE TABLE IF NOT EXISTS approvals (
+  id                  TEXT PRIMARY KEY,  -- uuid, also in callback_data
+  kind                TEXT NOT NULL DEFAULT 'general', -- e.g. 'threads-reply'
+  title               TEXT NOT NULL,
+  body                TEXT NOT NULL,     -- what the human reads in Telegram
+  payload             TEXT NOT NULL DEFAULT 'null', -- JSON for the agent
+  status              TEXT NOT NULL DEFAULT 'pending'
+                      CHECK (status IN ('pending', 'approved', 'rejected', 'review')),
+  requested_by        TEXT NOT NULL REFERENCES participants(id),
+  telegram_message_id INTEGER,           -- button message, edited on decision
+  created_at          TEXT NOT NULL DEFAULT (datetime('now')),
+  decided_at          TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_approvals_status
+  ON approvals (status, created_at);

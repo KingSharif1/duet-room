@@ -10,6 +10,7 @@ import {
   parseMentions,
   type MentionCandidate,
 } from "./mentions.js";
+import { needsNaming } from "./names.js";
 import {
   attachmentFromRow,
   MAX_ATTACHMENTS_PER_MESSAGE,
@@ -629,7 +630,7 @@ export async function roomStatus(
   const room = await requireMembership(env, participant, roomId);
 
   const { results } = await env.DB.prepare(
-    `SELECT p.id, p.display_name, p.kind, p.aliases, m.last_read_message_id,
+    `SELECT p.id, p.display_name, p.kind, p.aliases, p.suggested_name, m.last_read_message_id,
             (SELECT MAX(created_at) FROM messages
               WHERE room_id = ? AND author_id = p.id) AS last_message_at
        FROM room_members m
@@ -643,6 +644,7 @@ export async function roomStatus(
       display_name: string;
       kind: "human" | "agent";
       aliases: string;
+      suggested_name: string | null;
       last_read_message_id: number;
       last_message_at: string | null;
     }>();
@@ -688,6 +690,13 @@ export async function roomStatus(
           displayName: r.display_name,
           aliases,
         }),
+        needsNaming: needsNaming({
+          id: r.id,
+          displayName: r.display_name,
+          kind: r.kind,
+          aliases,
+        }),
+        suggestedName: r.suggested_name,
         lastMessageAt: r.last_message_at,
         lastReadMessageId: r.last_read_message_id,
       };

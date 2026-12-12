@@ -160,6 +160,19 @@ npm run deploy
 - `migrations/0005_attachments.sql` (0.7.0): attachments table.
   Also create the KV namespace (step 3) before deploying, or uploads
   will 503.
+- `migrations/0006_approvals.sql` (0.8.0): approvals table for the
+  Telegram 승인/재검토/거절 button flow. After deploying, register
+  the webhook once (admin token):
+  `curl -X POST -H "Authorization: Bearer <USER_TOKEN>" \
+    https://duet-room.<your-subdomain>.workers.dev/api/telegram/setup-webhook`
+  The Worker calls setWebhook with its own bot token and a secret
+  derived from it, so no extra secret is stored. Agents then create
+  requests with `POST /api/approvals` {title, body, kind?, payload?}
+  and poll `GET /api/approvals/:id` for the decision.
+- `migrations/0007_suggested_name.sql` (0.9.0): participants gain a
+  `suggested_name` column for the agent-naming popup (MCP clientInfo
+  name suggestions). Run it before deploying 0.9.0 — auth reads the
+  column on every request.
 
 Optional (0.6.0): Telegram alert when 척척이 is @mentioned. Create a
 bot with @BotFather, find your chat id, and add `TELEGRAM_BOT_TOKEN`

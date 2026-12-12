@@ -124,7 +124,7 @@ const telegramMock = createServer((req, res) => {
       body: JSON.parse(raw || "{}"),
     });
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, result: {} }));
+    res.end(JSON.stringify({ ok: true, result: { message_id: 1000 + telegramCalls.length } }));
   });
 });
 await new Promise((resolve) => telegramMock.listen(0, "127.0.0.1", resolve));
@@ -161,7 +161,7 @@ try {
   check("web chat UI is served at /",
     home.status === 200 &&
       (home.headers.get("cache-control") ?? "").includes("no-store") &&
-      homeHtml.includes("v0.7.1") &&
+      homeHtml.includes("v0.9.0") &&
       homeHtml.includes("js-error-banner") &&
       homeHtml.includes("unhandledrejection") &&
       homeHtml.includes("오류: ") &&
@@ -186,7 +186,10 @@ try {
       homeHtml.includes("attach-toggle") &&
       homeHtml.includes("파일 첨부") &&
       homeHtml.includes("attach-tray") &&
-      homeHtml.includes("image-overlay"));
+      homeHtml.includes("image-overlay") &&
+      homeHtml.includes("에이전트 이름 정하기") &&
+      homeHtml.includes("naming-never") &&
+      homeHtml.includes("이름 수정"));
   // The served inline scripts must at least parse (a template-literal
   // escaping bug once shipped a SyntaxError that killed the mobile UI).
   const scriptBlocks = [...homeHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)]
@@ -219,13 +222,33 @@ try {
       homeHtml.includes("min-width: 0; min-height: 44px") &&
       homeHtml.includes("#send { flex: 0 0 auto") &&
       homeHtml.includes("min-height: 0;\n      overflow-y: auto"));
+  // Scroll-jump regressions (v0.7.2): scrolling to the bottom then
+  // waiting for a poll bounced the view upward, because every poll
+  // rebuilt the list with unsized attachment imgs (0px until load,
+  // up to 320px after) and scrollToBottom measured the collapsed
+  // height. Guards: unchanged polls skip the rebuild, img boxes are
+  // reserved from cached natural sizes, cached object URLs are
+  // assigned synchronously, and pinning is tracked from real scrolls.
+  check("scroll position survives polls (signature skip + pin tracking)",
+    homeHtml.includes("lastRenderSignature") &&
+      homeHtml.includes("signature !== lastRenderSignature") &&
+      homeHtml.includes("stickToBottom") &&
+      homeHtml.includes("suppressScrollTracking") &&
+      homeHtml.includes("overflow-anchor: none") &&
+      homeHtml.includes("requestAnimationFrame"));
+  check("attachment images reserve their box before load",
+    homeHtml.includes("imageSizeCache") &&
+      homeHtml.includes("applyImageSize") &&
+      homeHtml.includes("aspect-ratio: 4 / 3") &&
+      homeHtml.includes("img.src = fileUrlCache[att.id]") &&
+      homeHtml.includes("naturalWidth"));
   const apiRes = await fetch(`${BASE}/api/rooms`, {
     headers: { authorization: `Bearer ${TOKENS.user}` },
   });
   check("API JSON is no-store (mobile WebKit must not cache polls)",
     (apiRes.headers.get("cache-control") ?? "").includes("no-store"));
   const health = await fetch(`${BASE}/health`).then((r) => r.json());
-  check("health reports version 0.7.1", health.ok === true && health.version === "0.7.1");
+  check("health reports version 0.9.0", health.ok === true && health.version === "0.9.0");
 
   console.log("\n--- conversation transcript ---");
 
@@ -420,6 +443,136 @@ try {
   const listAfter = await rest(TOKENS.user, "/api/participants");
   check("removed participant no longer listed",
     !listAfter.data.participants.some((x) => x.id === "friend"));
+
+
+  // Agent naming (v0.9): default-named agents flagged for the popup,
+  // MCP clientInfo parsed into a suggestion (never auto-applied),
+  // PATCH rename by admin/self, mentions follow immediately.
+  console.log("\n--- agent naming ---");
+  const seededList = await rest(TOKENS.user, "/api/participants");
+  const seededById = Object.fromEntries(
+    seededList.data.participants.map((x) => [x.id, x]),
+  );
+  check("seeded agents start default-named (popup), human does not",
+    seededById.muse.needsNaming === true &&
+      seededById.duet.needsNaming === true &&
+      seededById.user.needsNaming === false);
+  // Name them the way the popup would; later mention/telegram checks
+  // use these names. A custom alias alone also counts as named.
+  const duetNamed = await rest(TOKENS.user, "/api/participants/duet", {
+    method: "PATCH",
+    body: JSON.stringify({
+      display_name: "척척이",
+      aliases: ["척척이", "듀엣", "Claude Duet"],
+    }),
+  });
+  const museNamed = await rest(TOKENS.user, "/api/participants/muse", {
+    method: "PATCH",
+    body: JSON.stringify({ display_name: "Muse", aliases: ["똑똑이"] }),
+  });
+  check("renamed seeded agents no longer need naming (no popup)",
+    duetNamed.status === 200 &&
+      duetNamed.data.participant.displayName === "척척이" &&
+      duetNamed.data.participant.needsNaming === false &&
+      museNamed.data.participant.needsNaming === false &&
+      museNamed.data.participant.mentionName === "똑똑이");
+
+  const inviteDefault = await rest(TOKENS.user, "/api/participants", {
+    method: "POST",
+    body: JSON.stringify({ id: "newbie", display_name: "Muse", kind: "agent" }),
+  });
+  check("default-named agent flagged needsNaming",
+    inviteDefault.status === 201 &&
+      inviteDefault.data.participant.needsNaming === true &&
+      inviteDefault.data.participant.suggestedName === null);
+  const newbieToken = inviteDefault.data.token;
+
+  // MCP connect with a personal clientInfo name -> suggestion only.
+  const newbie = new Client({ name: "반짝이", version: "1.0.0" });
+  await newbie.connect(
+    new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${newbieToken}` } },
+    }),
+  );
+  await newbie.close();
+  const afterSuggest = await rest(TOKENS.user, "/api/participants");
+  const newbieRow = afterSuggest.data.participants.find((x) => x.id === "newbie");
+  check("clientInfo name stored as suggestion, display name untouched",
+    newbieRow.suggestedName === "반짝이" &&
+      newbieRow.displayName === "Muse" &&
+      newbieRow.needsNaming === true);
+  const statusNaming = await rest(TOKENS.user, "/api/rooms/lobby/status");
+  check("room status carries needsNaming + suggestedName",
+    statusNaming.data.participants.some(
+      (x) => x.id === "newbie" && x.needsNaming === true &&
+        x.suggestedName === "반짝이",
+    ));
+
+  // Generic client labels are discarded.
+  const inviteGeneric = await rest(TOKENS.user, "/api/participants", {
+    method: "POST",
+    body: JSON.stringify({ id: "generic", display_name: "Claude Duet", kind: "agent" }),
+  });
+  const genericClient = new Client({ name: "claude-ai", version: "1.0.0" });
+  await genericClient.connect(
+    new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
+      requestInit: {
+        headers: { authorization: `Bearer ${inviteGeneric.data.token}` },
+      },
+    }),
+  );
+  await genericClient.close();
+  const afterGeneric = await rest(TOKENS.user, "/api/participants");
+  check("generic clientInfo label is not suggested",
+    afterGeneric.data.participants.find((x) => x.id === "generic")
+      .suggestedName === null);
+
+  const forbiddenRename = await rest(TOKENS.duet, "/api/participants/newbie", {
+    method: "PATCH",
+    body: JSON.stringify({ display_name: "몰래" }),
+  });
+  check("non-admin cannot rename someone else (403)",
+    forbiddenRename.status === 403);
+
+  const renamed = await rest(TOKENS.user, "/api/participants/newbie", {
+    method: "PATCH",
+    body: JSON.stringify({ display_name: "반짝이" }),
+  });
+  check("admin rename applies, clears suggestion + needsNaming",
+    renamed.status === 200 &&
+      renamed.data.participant.displayName === "반짝이" &&
+      renamed.data.participant.needsNaming === false &&
+      renamed.data.participant.suggestedName === null &&
+      renamed.data.participant.mentionName === "반짝이");
+
+  const mentionNew = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: `@반짝이야 반가워 (${MARK})` }),
+  });
+  check("mention resolves by the new name immediately",
+    mentionNew.status === 201 &&
+      mentionNew.data.sent.mentions.includes("newbie"));
+
+  const selfRename = await rest(newbieToken, "/api/participants/newbie", {
+    method: "PATCH",
+    body: JSON.stringify({ display_name: "반짝이", aliases: ["반짝이", "반짝"] }),
+  });
+  check("participant can rename themself / set aliases",
+    selfRename.status === 200 &&
+      selfRename.data.participant.aliases.includes("반짝"));
+  const badRename = await rest(TOKENS.user, "/api/participants/newbie", {
+    method: "PATCH",
+    body: JSON.stringify({ display_name: "  " }),
+  });
+  check("empty display name rejected (400)", badRename.status === 400);
+  const missingRename = await rest(TOKENS.user, "/api/participants/nobody", {
+    method: "PATCH",
+    body: JSON.stringify({ display_name: "x" }),
+  });
+  check("renaming unknown participant is 404", missingRename.status === 404);
+  // Clean up so later unread-count checks see the original members.
+  await rest(TOKENS.user, "/api/participants/newbie", { method: "DELETE" });
+  await rest(TOKENS.user, "/api/participants/generic", { method: "DELETE" });
 
 
   // 8. KakaoTalk-style features: hashtags, search, reactions, reply,
@@ -969,6 +1122,142 @@ try {
   check("attachment from another room rejected (400)", crossRoom.status === 400);
   const dlMissing = await download(TOKENS.user, "00000000-0000-0000-0000-000000000000");
   check("unknown file id is 404", dlMissing.status === 404);
+
+  // 11. Telegram approval flow: create -> buttons -> webhook decision.
+  console.log("\n--- telegram approvals ---");
+  const { createHash } = await import("node:crypto");
+  const webhookSecret = createHash("sha256")
+    .update("e2e-fake-bot-token:duet-room-webhook")
+    .digest("hex");
+  const webhook = async (data, secret = webhookSecret, chatId = TELEGRAM_CHAT_ID) => {
+    const res = await fetch(`${BASE}/telegram/webhook`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-telegram-bot-api-secret-token": secret,
+      },
+      body: JSON.stringify({
+        callback_query: {
+          id: `cb-${Date.now()}-${Math.random()}`,
+          from: { id: Number(chatId) },
+          message: { message_id: 1001, chat: { id: Number(chatId) } },
+          data,
+        },
+      }),
+    });
+    return { status: res.status, data: await res.json().catch(() => ({})) };
+  };
+
+  const approvalBaseline = telegramCalls.length;
+  const createdApproval = await rest(TOKENS.muse, "/api/approvals", {
+    method: "POST",
+    body: JSON.stringify({
+      kind: "threads-reply",
+      title: "스레드 답글 승인",
+      body: `원댓글: 좋은 글이네요\n답글 초안: 감사합니다! (${MARK})`,
+      payload: { commentId: "123", draft: "감사합니다!" },
+    }),
+  });
+  const approvalId = createdApproval.data.approval?.id;
+  check("agent creates approval, telegram buttons sent",
+    createdApproval.status === 201 &&
+      createdApproval.data.telegramSent === true &&
+      createdApproval.data.approval.status === "pending" &&
+      createdApproval.data.approval.kind === "threads-reply" &&
+      createdApproval.data.approval.payload.commentId === "123" &&
+      telegramCalls.length === approvalBaseline + 1);
+  const buttonCall = telegramCalls[telegramCalls.length - 1];
+  const buttons = buttonCall.body.reply_markup.inline_keyboard[0];
+  check("telegram message carries 승인/재검토/거절 buttons",
+    buttonCall.url.endsWith("/sendMessage") &&
+      String(buttonCall.body.chat_id) === TELEGRAM_CHAT_ID &&
+      buttonCall.body.text.includes("승인 요청: 스레드 답글 승인") &&
+      buttons.length === 3 &&
+      buttons[0].callback_data === `apv:approve:${approvalId}` &&
+      buttons[1].callback_data === `apv:review:${approvalId}` &&
+      buttons[2].callback_data === `apv:reject:${approvalId}`);
+
+  const pendingList = await rest(TOKENS.muse, "/api/approvals?status=pending");
+  check("pending list contains the new approval",
+    pendingList.status === 200 &&
+      pendingList.data.approvals.some((a) => a.id === approvalId));
+  const badCreate = await rest("not-a-token", "/api/approvals", {
+    method: "POST",
+    body: JSON.stringify({ title: "x", body: "y" }),
+  });
+  check("approval create needs auth (401)", badCreate.status === 401);
+  const emptyCreate = await rest(TOKENS.muse, "/api/approvals", {
+    method: "POST",
+    body: JSON.stringify({ title: "", body: "" }),
+  });
+  check("approval create needs title+body (400)", emptyCreate.status === 400);
+
+  const badSecret = await webhook(`apv:approve:${approvalId}`, "wrong-secret");
+  check("webhook rejects bad secret (401)", badSecret.status === 401);
+  const stillPending = await rest(TOKENS.muse, `/api/approvals/${approvalId}`);
+  check("bad-secret callback does not decide",
+    stillPending.data.approval.status === "pending");
+
+  const wrongChat = await webhook(`apv:approve:${approvalId}`, webhookSecret, "999999");
+  const afterWrongChat = await rest(TOKENS.muse, `/api/approvals/${approvalId}`);
+  check("callback from another chat cannot decide",
+    wrongChat.status === 200 &&
+      afterWrongChat.data.approval.status === "pending");
+
+  const approveCall = await webhook(`apv:approve:${approvalId}`);
+  const approved = await rest(TOKENS.muse, `/api/approvals/${approvalId}`);
+  check("승인 button approves the approval",
+    approveCall.status === 200 &&
+      approved.data.approval.status === "approved" &&
+      approved.data.approval.decidedAt !== null);
+  const editCall = telegramCalls.find(
+    (c) => c.url.endsWith("/editMessageText") &&
+      c.body.text.includes("✅ 승인됨"),
+  );
+  check("telegram message edited to show decision, buttons removed",
+    !!editCall &&
+      JSON.stringify(editCall.body.reply_markup.inline_keyboard) === "[]");
+  check("callback answered so the button stops spinning",
+    telegramCalls.some((c) => c.url.endsWith("/answerCallbackQuery")));
+
+  const flipAttempt = await webhook(`apv:reject:${approvalId}`);
+  const afterFlip = await rest(TOKENS.muse, `/api/approvals/${approvalId}`);
+  check("decided approval cannot be flipped",
+    flipAttempt.status === 200 &&
+      afterFlip.data.approval.status === "approved");
+
+  const secondApproval = await rest(TOKENS.muse, "/api/approvals", {
+    method: "POST",
+    body: JSON.stringify({ title: "두 번째", body: `재검토 테스트 (${MARK})` }),
+  });
+  await webhook(`apv:review:${secondApproval.data.approval.id}`);
+  const reviewed = await rest(
+    TOKENS.muse, `/api/approvals/${secondApproval.data.approval.id}`,
+  );
+  check("재검토 button marks review",
+    reviewed.data.approval.status === "review");
+  const missingApproval = await rest(
+    TOKENS.muse, "/api/approvals/00000000-0000-0000-0000-000000000000",
+  );
+  check("unknown approval id is 404", missingApproval.status === 404);
+
+  const forbiddenSetup = await rest(TOKENS.duet, "/api/telegram/setup-webhook", {
+    method: "POST", body: "{}",
+  });
+  check("non-admin cannot set up webhook (403)", forbiddenSetup.status === 403);
+  const setup = await rest(TOKENS.user, "/api/telegram/setup-webhook", {
+    method: "POST", body: "{}",
+  });
+  const setWebhookCall = telegramCalls.find((c) => c.url.endsWith("/setWebhook"));
+  check("admin setup-webhook registers url + derived secret",
+    setup.status === 200 &&
+      setup.data.ok === true &&
+      setup.data.webhookUrl === `${BASE}/telegram/webhook` &&
+      !!setWebhookCall &&
+      setWebhookCall.body.url === `${BASE}/telegram/webhook` &&
+      setWebhookCall.body.secret_token === webhookSecret &&
+      JSON.stringify(setWebhookCall.body.allowed_updates) ===
+        JSON.stringify(["callback_query"]));
 
   await duet2.close();
 

@@ -20,6 +20,7 @@
  */
 
 import { mentionNameFor, parseAliases } from "./mentions.js";
+import { needsNaming } from "./names.js";
 import type { Env, Participant } from "./types.js";
 
 /** Hex-encoded SHA-256 of a token, as stored in participants.token_hash. */
@@ -55,7 +56,7 @@ export async function authenticate(
   if (!token) return null;
 
   const row = await env.DB.prepare(
-    `SELECT id, display_name, kind, is_admin, aliases FROM participants
+    `SELECT id, display_name, kind, is_admin, aliases, suggested_name FROM participants
       WHERE token_hash = ? AND deleted_at IS NULL`,
   )
     .bind(await hashToken(token))
@@ -65,6 +66,7 @@ export async function authenticate(
       kind: "human" | "agent";
       is_admin: number;
       aliases: string;
+      suggested_name: string | null;
     }>();
 
   if (!row) return null;
@@ -80,5 +82,12 @@ export async function authenticate(
       displayName: row.display_name,
       aliases,
     }),
+    needsNaming: needsNaming({
+      id: row.id,
+      displayName: row.display_name,
+      kind: row.kind,
+      aliases,
+    }),
+    suggestedName: row.suggested_name,
   };
 }

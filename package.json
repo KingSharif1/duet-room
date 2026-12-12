@@ -1,6 +1,6 @@
 {
   "name": "duet-room",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "type": "module",
   "description": "An asynchronous group chat room for a human and their AI agents, over MCP + REST on Cloudflare Workers.",
   "scripts": {
@@ -9,7 +9,7 @@
     "preflight": "node scripts/preflight.mjs",
     "db:init:local": "wrangler d1 execute duet-room --local --file=schema.sql",
     "db:init:remote": "wrangler d1 execute duet-room --remote --file=schema.sql",
-    "db:migrate:remote": "wrangler d1 execute duet-room --remote --file=migrations/0001_participant_admin.sql && wrangler d1 execute duet-room --remote --file=migrations/0002_chat_features.sql && wrangler d1 execute duet-room --remote --file=migrations/0003_mentions.sql && wrangler d1 execute duet-room --remote --file=migrations/0004_cheokcheoki.sql && wrangler d1 execute duet-room --remote --file=migrations/0005_attachments.sql",
+    "db:migrate:remote": "wrangler d1 execute duet-room --remote --file=migrations/0001_participant_admin.sql && wrangler d1 execute duet-room --remote --file=migrations/0002_chat_features.sql && wrangler d1 execute duet-room --remote --file=migrations/0003_mentions.sql && wrangler d1 execute duet-room --remote --file=migrations/0004_cheokcheoki.sql && wrangler d1 execute duet-room --remote --file=migrations/0005_attachments.sql && wrangler d1 execute duet-room --remote --file=migrations/0006_approvals.sql && wrangler d1 execute duet-room --remote --file=migrations/0007_suggested_name.sql",
     "typecheck": "tsc --noEmit",
     "test:e2e": "node test/e2e.mjs"
   },

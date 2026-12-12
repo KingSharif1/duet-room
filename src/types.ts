@@ -26,6 +26,17 @@ export interface Participant {
   aliases: string[];
   /** Canonical text after "@" for this participant, e.g. "척척이". */
   mentionName: string;
+  /**
+   * True when an agent still carries a generic default name
+   * ("Muse", "Claude Duet") and the admin naming popup should offer
+   * to rename it. Always false for humans and custom names.
+   */
+  needsNaming: boolean;
+  /**
+   * Name suggested by the agent's MCP clientInfo, awaiting admin
+   * confirmation in the naming popup. Never applied automatically.
+   */
+  suggestedName: string | null;
 }
 
 export interface Room {

@@ -20,6 +20,7 @@
 
 import { hashToken } from "./auth.js";
 import { mentionNameFor, parseAliases } from "./mentions.js";
+import { cleanClientName, needsNaming } from "./names.js";
 import { RoomError } from "./rooms.js";
 import type { Env, Participant } from "./types.js";
 
@@ -37,6 +38,7 @@ interface ParticipantRow {
   kind: "human" | "agent";
   is_admin: number;
   aliases: string;
+  suggested_name: string | null;
   created_at: string;
 }
 
@@ -53,14 +55,25 @@ function toSummary(row: ParticipantRow): ParticipantSummary {
       displayName: row.display_name,
       aliases,
     }),
+    needsNaming: needsNaming({
+      id: row.id,
+      displayName: row.display_name,
+      kind: row.kind,
+      aliases,
+    }),
+    suggestedName: row.suggested_name,
     createdAt: row.created_at,
   };
 }
 
 const PARTICIPANT_COLUMNS =
-  "id, display_name, kind, is_admin, aliases, created_at";
+  "id, display_name, kind, is_admin, aliases, suggested_name, created_at";
 
-/** Validate an optional aliases input: short single-token names. */
+/**
+ * Validate an optional aliases input. Aliases may contain spaces
+ * ("Claude Duet" is a seeded alias and mention parsing handles it);
+ * they just cannot contain "@" or be empty/overlong.
+ */
 function normalizeAliases(input: unknown): string[] {
   if (input === undefined || input === null) return [];
   if (!Array.isArray(input) || input.length > 8) {
@@ -68,10 +81,11 @@ function normalizeAliases(input: unknown): string[] {
   }
   const aliases: string[] = [];
   for (const raw of input) {
-    const alias = typeof raw === "string" ? raw.trim() : "";
-    if (!alias || alias.length > 40 || /\s/.test(alias) || alias.includes("@")) {
+    const alias =
+      typeof raw === "string" ? raw.trim().replace(/\s+/g, " ") : "";
+    if (!alias || alias.length > 40 || alias.includes("@")) {
       throw new RoomError(
-        "each alias must be a single token without whitespace or '@' (max 40 chars).",
+        "each alias must be non-empty without '@' (max 40 chars).",
       );
     }
     if (!aliases.includes(alias)) aliases.push(alias);
@@ -240,4 +254,117 @@ export async function deleteParticipant(
         WHERE id = ?`,
     ).bind(deadHash, targetId),
   ]);
+}
+
+export interface UpdateParticipantInput {
+  displayName?: unknown;
+  aliases?: unknown;
+}
+
+/**
+ * Rename a participant (admin, or the participant themself).
+ *
+ * Mention parsing reads display name + aliases from the database on
+ * every send, so a rename takes effect immediately. When only the
+ * display name is given and it is a single token, it is prepended to
+ * the aliases so @mention autocomplete offers the new name first;
+ * older aliases keep resolving. Any stored name suggestion is
+ * cleared — the human has decided.
+ */
+export async function updateParticipant(
+  env: Env,
+  actor: Participant,
+  targetId: string,
+  input: UpdateParticipantInput,
+): Promise<ParticipantSummary> {
+  if (!actor.isAdmin && actor.id !== targetId) {
+    throw new RoomError(
+      "Only an admin or the participant themself can change a name.",
+      403,
+    );
+  }
+  const row = await env.DB.prepare(
+    `SELECT ${PARTICIPANT_COLUMNS}
+       FROM participants WHERE id = ? AND deleted_at IS NULL`,
+  )
+    .bind(targetId)
+    .first<ParticipantRow>();
+  if (!row) {
+    throw new RoomError(`Participant '${targetId}' not found.`, 404);
+  }
+
+  let displayName = row.display_name;
+  if (input.displayName !== undefined) {
+    displayName =
+      typeof input.displayName === "string" ? input.displayName.trim() : "";
+    if (!displayName) {
+      throw new RoomError("display_name must not be empty.");
+    }
+    if (displayName.length > MAX_DISPLAY_NAME_CHARS) {
+      throw new RoomError(
+        `display_name is ${displayName.length} chars; limit is ${MAX_DISPLAY_NAME_CHARS}.`,
+      );
+    }
+  }
+
+  let aliases: string[];
+  if (input.aliases !== undefined) {
+    aliases = normalizeAliases(input.aliases);
+  } else {
+    aliases = parseAliases(row.aliases);
+    if (
+      input.displayName !== undefined &&
+      !/\s/.test(displayName) &&
+      !displayName.includes("@")
+    ) {
+      aliases = [displayName, ...aliases.filter((a) => a !== displayName)];
+    }
+  }
+  if (aliases.length > 8) aliases = aliases.slice(0, 8);
+
+  await env.DB.prepare(
+    `UPDATE participants
+        SET display_name = ?, aliases = ?, suggested_name = NULL
+      WHERE id = ?`,
+  )
+    .bind(displayName, JSON.stringify(aliases), targetId)
+    .run();
+
+  const updated = await env.DB.prepare(
+    `SELECT ${PARTICIPANT_COLUMNS}
+       FROM participants WHERE id = ?`,
+  )
+    .bind(targetId)
+    .first<ParticipantRow>();
+  if (!updated) throw new RoomError("Failed to update participant.", 500);
+  return toSummary(updated);
+}
+
+/**
+ * Record a name suggestion parsed from an agent's MCP clientInfo.
+ *
+ * Only for agents still carrying a generic default name, and only
+ * as a suggestion: the display name is never overwritten here. The
+ * admin sees it prefilled in the naming popup and confirms (or
+ * edits) it. Generic client labels ("claude-ai", "mcp-client", ...)
+ * are discarded by cleanClientName.
+ */
+export async function suggestParticipantName(
+  env: Env,
+  participant: Participant,
+  clientName: unknown,
+  clientTitle?: unknown,
+): Promise<void> {
+  if (!participant.needsNaming) return;
+  const suggestion = cleanClientName(clientName, clientTitle);
+  if (!suggestion) return;
+  if (suggestion.toLowerCase() === participant.displayName.toLowerCase()) {
+    return;
+  }
+  await env.DB.prepare(
+    `UPDATE participants SET suggested_name = ?
+      WHERE id = ? AND deleted_at IS NULL`,
+  )
+    .bind(suggestion, participant.id)
+    .run();
 }

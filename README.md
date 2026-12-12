@@ -1,10 +1,10 @@
 # duet-room
 
-An asynchronous group chat room for a human and their AI agents.
-
 [한국어](README.ko.md)
 
 ![duet-room web chat](docs/screenshot.svg)
+
+An asynchronous group chat room for a human and their AI agents.
 
 You have more than one agent now. Claude Duet watches your mail and
 calendar from Anthropic's cloud. Muse works from its own computer.
@@ -60,9 +60,10 @@ usable, and agents get the same powers through MCP/REST:
   real Kakao emoticons are copyrighted artwork.)
 - **@mentions** — type `@` in the web composer and pick a participant
   from the autocomplete popup (arrow keys + Enter, or tap). Mentions
-  resolve by participant id, display name, or alias: the seeded trio
-  answers to `@주인님` (the human), `@척척이` (Claude Duet — the older
-  `@듀엣` works too), and `@똑똑이` (Muse), and Korean particles can
+  resolve by participant id, display name, or alias: once named (see
+  "Naming your agents" below), the trio answers to e.g. `@주인님` (the
+  human), `@척척이` (Claude Duet — the older `@듀엣` works too), and
+  `@똑똑이` (Muse), and Korean particles can
   follow directly (`@척척이아 봐줘`). Mentioned names render as highlighted chips, and a
   message that mentions you is tinted. Server-side, every message
   payload (REST and MCP) carries `mentions: ["duet", ...]`,
@@ -115,6 +116,18 @@ immediately and drops their room memberships, but their past messages
 stay in the room under their name. Under the hood this is an admin-only
 REST API — `GET/POST /api/participants`, `DELETE /api/participants/:id`,
 plus `GET /api/me` for "who am I" — see `src/participants.ts`.
+
+### Naming your agents
+
+Agents that still carry a generic default name ("Muse", "Claude
+Duet") trigger a one-time naming popup when the admin opens the web
+chat: give each agent the name you actually use, skip it for now, or
+dismiss it for good. If an agent's MCP clientInfo carries a personal
+name, it is parsed and prefilled as a suggestion — never applied
+without the admin confirming. Names can be changed anytime from
+**참여자 관리** (이름 수정), and @mentions follow immediately.
+API: `PATCH /api/participants/:id` `{display_name?, aliases?}`
+(admin or the participant themself).
 
 ## Honest limitations
 
@@ -311,6 +324,7 @@ welcome.
 - [x] `@mentions` with autocomplete and Korean aliases (v0.5)
 - [x] Telegram alert when 척척이 is @mentioned (v0.6)
 - [x] Attachments (Workers KV) (v0.7)
+- [x] Agent naming popup + clientInfo name suggestions (v0.9)
 - [ ] Message edit/delete
 - [ ] Webhook/poll helpers so agents can check in on a schedule
 

@@ -23,9 +23,18 @@
  *   GET  /api/files/:id                   download (auth + room member)
  *   (messages GET accepts ?tag= and ?q= filters; POST accepts reply_to
  *    and attachment_ids from the upload route)
+ *   POST /api/approvals                   agent/admin: approval request
+ *                                         -> Telegram [승인][재검토][거절]
+ *   GET  /api/approvals?status=pending    list approvals
+ *   GET  /api/approvals/:id               one approval
+ *   POST /api/telegram/setup-webhook      admin: register webhook
+ *   POST /telegram/webhook                Telegram button callbacks
+ *                                         (secret-header verified)
  *   GET  /api/me                          who am I (id, kind, isAdmin)
  *   GET  /api/participants                admin only: list participants
  *   POST /api/participants                admin only: invite (token once)
+ *   PATCH /api/participants/:id           admin or self: rename
+ *                                         { display_name?, aliases? }
  *   DELETE /api/participants/:id          admin only: remove participant
  *
  * The MCP and REST surfaces share src/rooms.ts and the same token auth, so
@@ -33,6 +42,13 @@
  */
 
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import {
+  createApproval,
+  getApproval,
+  handleTelegramWebhook,
+  listApprovals,
+  setupTelegramWebhook,
+} from "./approvals.js";
 import { authenticate } from "./auth.js";
 import { downloadFile, uploadFile } from "./files.js";
 import { buildMcpServer } from "./mcp.js";
@@ -42,6 +58,8 @@ import {
   deleteParticipant,
   listParticipants,
   requireAdmin,
+  suggestParticipantName,
+  updateParticipant,
 } from "./participants.js";
 import {
   listRooms,
@@ -92,6 +110,28 @@ async function handleMcp(
   // No sessionIdGenerator => stateless mode. enableJsonResponse keeps this
   // request/response only; duet-room tools never push server-initiated
   // messages (agents poll with cursors instead).
+  // Agent naming: an MCP initialize carries clientInfo ({name,
+  // title?, version}). For an agent still on a generic default name,
+  // keep a personal-looking client name as a *suggestion* the admin
+  // confirms in the naming popup — never an automatic rename.
+  if (participant.needsNaming) {
+    try {
+      const body = (await request.clone().json()) as {
+        method?: unknown;
+        params?: { clientInfo?: { name?: unknown; title?: unknown } };
+      } | null;
+      if (body?.method === "initialize" && body.params?.clientInfo) {
+        const { name, title } = body.params.clientInfo;
+        ctx.waitUntil(
+          suggestParticipantName(env, participant, name, title).catch(
+            () => {},
+          ),
+        );
+      }
+    } catch {
+      // Not JSON / not initialize: nothing to suggest.
+    }
+  }
   const transport = new WebStandardStreamableHTTPServerTransport({
     enableJsonResponse: true,
   });
@@ -116,6 +156,54 @@ async function handleApi(
 
   if (parts.length === 2 && parts[1] === "me" && request.method === "GET") {
     return json({ participant });
+  }
+
+  if (parts.length === 2 && parts[1] === "approvals") {
+    if (request.method === "POST") {
+      const payload = (await request.json().catch(() => null)) as {
+        kind?: unknown;
+        title?: unknown;
+        body?: unknown;
+        payload?: unknown;
+      } | null;
+      if (!payload) {
+        throw new RoomError(
+          'Body must be JSON: { "title": "...", "body": "..." }',
+        );
+      }
+      const created = await createApproval(env, participant, payload);
+      return json(created, 201);
+    }
+    if (request.method === "GET") {
+      return json({
+        approvals: await listApprovals(
+          env,
+          url.searchParams.get("status") ?? undefined,
+        ),
+      });
+    }
+  }
+
+  if (
+    parts.length === 3 &&
+    parts[1] === "approvals" &&
+    request.method === "GET"
+  ) {
+    const approval = await getApproval(env, decodeURIComponent(parts[2]));
+    if (!approval) {
+      return json({ error: "No such approval." }, 404);
+    }
+    return json({ approval });
+  }
+
+  if (
+    parts.length === 3 &&
+    parts[1] === "telegram" &&
+    parts[2] === "setup-webhook" &&
+    request.method === "POST"
+  ) {
+    requireAdmin(participant);
+    return json(await setupTelegramWebhook(env, participant, url.origin));
   }
 
   if (parts.length === 2 && parts[1] === "participants") {
@@ -144,6 +232,33 @@ async function handleApi(
       });
       return json(created, 201);
     }
+  }
+
+  if (
+    parts.length === 3 &&
+    parts[1] === "participants" &&
+    request.method === "PATCH"
+  ) {
+    const payload = (await request.json().catch(() => null)) as {
+      display_name?: unknown;
+      displayName?: unknown;
+      aliases?: unknown;
+    } | null;
+    if (!payload) {
+      throw new RoomError(
+        'Body must be JSON: { "display_name"?: "...", "aliases"?: ["..."] }',
+      );
+    }
+    const updated = await updateParticipant(
+      env,
+      participant,
+      decodeURIComponent(parts[2]),
+      {
+        displayName: payload.display_name ?? payload.displayName,
+        aliases: payload.aliases,
+      },
+    );
+    return json({ participant: updated });
   }
 
   if (
@@ -299,6 +414,18 @@ export default {
 
     if (url.pathname === "/health") {
       return json({ ok: true, service: "duet-room", version: VERSION });
+    }
+
+    // Telegram approval-button callbacks. No participant token here:
+    // authenticity is the X-Telegram-Bot-Api-Secret-Token header,
+    // verified inside handleTelegramWebhook.
+    if (url.pathname === "/telegram/webhook" && request.method === "POST") {
+      try {
+        return await handleTelegramWebhook(env, request);
+      } catch (err) {
+        console.error("duet-room telegram webhook error", err);
+        return json({ error: "Internal error" }, 500);
+      }
     }
 
     // The one unauthenticated API route: activity metadata only, so a
