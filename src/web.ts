@@ -7,11 +7,13 @@
  *
  * KakaoTalk-style features: emoji picker + big single-emoji "stickers"
  * (emoji only — real Kakao emoticons are copyrighted), clickable
- * hashtags with a tag panel, @mentions with autocomplete (@척척이,
- * @똑똑이, @주인님), reactions, reply/quote, unread-count badges,
+ * hashtags with a tag panel, @mentions with autocomplete, reactions,
+ * reply/quote, unread-count badges,
  * keyword search, a pinned notice bar, and date dividers.
- * Sync is polling (5s); the whole (small) room is refetched each poll so
- * reactions/read receipts/pins on older messages stay fresh.
+ * Sync is polling (5s), incremental after the first load: each poll
+ * asks /sync for messages newer than the cursor plus reaction/pin
+ * state, and merges into the cached history (unread counts derive
+ * from room status), so a long-lived room is not refetched whole.
  */
 
 import { VERSION } from "./version.js";
@@ -508,7 +510,7 @@ const CHAT_PAGE = `<!doctype html>
     <header>
       <div class="titles">
         <h1>듀엣방 <span class="app-version">v${VERSION}</span></h1>
-        <div class="subtitle">로비 · 사람과 AI 에이전트들의 단톡방</div>
+        <div class="subtitle">로비 · 주인님, 똑똑이, 척척이</div>
       </div>
       <button id="search-toggle" class="ghost header-btn" type="button">검색</button>
       <button id="tags-toggle" class="ghost header-btn" type="button"># 태그</button>
@@ -704,7 +706,10 @@ const CHAT_PAGE = `<!doctype html>
       }
       var me = null;
       var participants = []; // from room status; drives @mention UI
-      var messages = [];
+      var messages = []; // visible list (allMessages, filter applied)
+      var allMessages = []; // full cached history, merged incrementally
+      var syncCursor = 0; // newest message id merged into allMessages
+      var cacheReady = false; // initial full load done for this token
       var pinnedMessage = null;
       var filter = null; // { type: "tag" | "search", value: string }
       var replyTo = null;
@@ -1468,13 +1473,13 @@ const CHAT_PAGE = `<!doctype html>
         window.setTimeout(function () { suppressScrollTracking = false; }, 600);
       }
 
+      // Initial load only: the whole history, once. Polls after that
+      // merge /sync deltas into allMessages (see refresh).
       async function fetchAllMessages() {
         var collected = [];
         var since = 0;
         for (;;) {
           var params = new URLSearchParams({ since: String(since), limit: "200" });
-          if (filter && filter.type === "tag") params.set("tag", filter.value);
-          if (filter && filter.type === "search") params.set("q", filter.value);
           var data = await api(
             "/api/rooms/" + encodeURIComponent(ROOM_ID) + "/messages?" + params.toString()
           );
@@ -1484,6 +1489,71 @@ const CHAT_PAGE = `<!doctype html>
           since = data.nextCursor;
         }
         return collected;
+      }
+
+      // Hashtags in a body, mirroring the server parser (scan only,
+      // no regex literals in this template literal).
+      function extractHashtagsClient(body) {
+        var tags = [];
+        var text = String(body || "");
+        var i = 0;
+        while (i < text.length) {
+          if (text[i] === "#" && (i === 0 || text.charCodeAt(i - 1) <= 32)) {
+            var end = i + 1;
+            while (end < text.length && isWordChar(text[end]) && text[end] !== "-") end++;
+            if (end > i + 1) {
+              var tag = text.slice(i + 1, end).toLowerCase();
+              if (tags.indexOf(tag) === -1) tags.push(tag);
+              i = end;
+              continue;
+            }
+          }
+          i++;
+        }
+        return tags;
+      }
+
+      // The visible list is the cached history with the tag/search
+      // filter applied locally — no refetch when the filter changes.
+      function visibleMessages() {
+        if (!filter) return allMessages;
+        if (filter.type === "tag") {
+          var wanted = String(filter.value).toLowerCase();
+          return allMessages.filter(function (m) {
+            return extractHashtagsClient(m.body).indexOf(wanted) !== -1;
+          });
+        }
+        var needle = String(filter.value).toLowerCase();
+        return allMessages.filter(function (m) {
+          return String(m.body || "").toLowerCase().indexOf(needle) !== -1;
+        });
+      }
+
+      // Re-derive mutable per-message state after a merge: reactions
+      // (from /sync), pinned flag, author names (renames), and unread
+      // counts (from participants' read receipts in room status).
+      function applyMutableState(reactionsById, pinnedId) {
+        var nameById = {};
+        participants.forEach(function (p) { nameById[p.id] = p.displayName; });
+        allMessages.forEach(function (m) {
+          if (reactionsById) m.reactions = reactionsById[String(m.id)] || [];
+          m.pinned = pinnedId !== null && pinnedId !== undefined && m.id === pinnedId;
+          if (nameById[m.authorId]) m.authorName = nameById[m.authorId];
+          if (participants.length) {
+            var unread = 0;
+            participants.forEach(function (p) {
+              if (p.id !== m.authorId && (p.lastReadMessageId || 0) < m.id) unread++;
+            });
+            m.unreadCount = unread;
+          }
+        });
+      }
+
+      function participantsSignature() {
+        return participants.map(function (p) {
+          return [p.id, p.displayName, p.mentionName,
+            (p.aliases || []).join(","), p.lastReadMessageId || 0].join(":");
+        }).join("|");
       }
 
       async function refresh(initial) {
@@ -1497,30 +1567,77 @@ const CHAT_PAGE = `<!doctype html>
             me = meData.participant || null;
             updateAdminVisibility();
           }
-          var results = await Promise.all([
-            fetchAllMessages(),
-            api("/api/rooms/" + encodeURIComponent(ROOM_ID) + "/status")
-              .catch(function () { return null; })
-          ]);
-          messages = results[0];
-          if (results[1]) {
-            pinnedMessage = results[1].pinnedMessage || null;
-            if (Array.isArray(results[1].participants)) {
-              participants = results[1].participants;
+          var statusPromise = api(
+            "/api/rooms/" + encodeURIComponent(ROOM_ID) + "/status"
+          ).catch(function () { return null; });
+          var reactionsById = null;
+          var pinnedId = pinnedMessage ? pinnedMessage.id : null;
+          var changed = false;
+
+          if (initial || !cacheReady) {
+            // First load for this token: whole history once, then
+            // every poll below is a cursor delta.
+            var full = await Promise.all([fetchAllMessages(), statusPromise]);
+            allMessages = full[0];
+            syncCursor = allMessages.length
+              ? allMessages[allMessages.length - 1].id : 0;
+            cacheReady = true;
+            changed = true;
+            if (full[1]) {
+              pinnedMessage = full[1].pinnedMessage || null;
+              pinnedId = pinnedMessage ? pinnedMessage.id : null;
+              if (Array.isArray(full[1].participants)) {
+                participants = full[1].participants;
+              }
+            }
+          } else {
+            // Incremental poll: only messages after the cursor, plus
+            // reaction/pin state for the cached history.
+            var known = {};
+            allMessages.forEach(function (m) { known[m.id] = true; });
+            for (;;) {
+              var syncData = await api(
+                "/api/rooms/" + encodeURIComponent(ROOM_ID) +
+                "/sync?since=" + syncCursor + "&limit=200"
+              );
+              var batch = Array.isArray(syncData.messages) ? syncData.messages : [];
+              batch.forEach(function (m) {
+                if (!known[m.id]) { allMessages.push(m); known[m.id] = true; }
+              });
+              if (batch.length) changed = true;
+              reactionsById = syncData.reactions || {};
+              pinnedId = syncData.pinnedMessageId;
+              syncCursor = syncData.nextCursor;
+              if (!syncData.hasMore || !batch.length) break;
+            }
+            var statusData = await statusPromise;
+            if (statusData) {
+              pinnedMessage = statusData.pinnedMessage || null;
+              if (Array.isArray(statusData.participants)) {
+                participants = statusData.participants;
+              }
             }
           }
+
+          applyMutableState(reactionsById, pinnedId);
+          messages = visibleMessages();
           statusEl.textContent = "";
           hideLoadError();
-          // Polls rebuild the whole list; when nothing that affects
-          // rendering changed, skip the rebuild entirely so the scroll
-          // position is never disturbed.
-          var signature = JSON.stringify({
-            m: messages, p: participants, pin: pinnedMessage,
-            f: filter, open: openActionsId,
-            me: me ? me.id + ":" + (me.isAdmin ? 1 : 0) : "",
-            day: dateKey(new Date())
-          });
-          if (initial || signature !== lastRenderSignature) {
+          // Cheap signature over mutable state only (cursor, reactions,
+          // participants/read receipts, pin, filter) — unchanged polls
+          // skip the rebuild so scroll position is never disturbed,
+          // without stringifying the whole history every 5s.
+          var signature = [
+            syncCursor,
+            reactionsById ? JSON.stringify(reactionsById) : "-",
+            participantsSignature(),
+            pinnedId === null || pinnedId === undefined ? "-" : pinnedId,
+            filter ? filter.type + ":" + filter.value : "-",
+            openActionsId === null ? "-" : openActionsId,
+            me ? me.id + ":" + (me.isAdmin ? 1 : 0) : "",
+            dateKey(new Date())
+          ].join("|");
+          if (initial || changed || signature !== lastRenderSignature) {
             lastRenderSignature = signature;
             renderMessages(!initial);
             if (initial) scrollToBottom();
@@ -1537,7 +1654,14 @@ const CHAT_PAGE = `<!doctype html>
       async function setFilter(nextFilter) {
         filter = nextFilter;
         openActionsId = null;
-        await refresh(true);
+        if (cacheReady) {
+          // Filter the cached history locally; no refetch.
+          messages = visibleMessages();
+          lastRenderSignature = null;
+          renderMessages(false);
+        } else {
+          await refresh(true);
+        }
       }
 
       function startPolling() {
@@ -1971,7 +2095,8 @@ const CHAT_PAGE = `<!doctype html>
           });
           setReplyTo(null);
           if (filter) filter = null;
-          await refresh(true);
+          stickToBottom = true;
+          await refresh(false);
           return true;
         } catch (error) {
           if (error && error.status === 401) handleAuthFailure();
@@ -2368,6 +2493,9 @@ const CHAT_PAGE = `<!doctype html>
         token = nextToken.trim();
         storageSet(token);
         messages = [];
+        allMessages = [];
+        syncCursor = 0;
+        cacheReady = false;
         filter = null;
         setReplyTo(null);
         renderMessages(false);
@@ -2382,6 +2510,9 @@ const CHAT_PAGE = `<!doctype html>
         hideLoadError();
         stopPolling();
         messages = [];
+        allMessages = [];
+        syncCursor = 0;
+        cacheReady = false;
         pinnedMessage = null;
         filter = null;
         setReplyTo(null);

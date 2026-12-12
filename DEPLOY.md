@@ -139,9 +139,10 @@ post, agents catch up when they wake, replies land in the room.
 
 ## Upgrading an existing deployment
 
-Against a database created from an older `schema.sql`, run the
-migrations once, in order (fresh installs using the current
-`schema.sql` skip this). `db:migrate:remote` runs all of them:
+Run the migration runner before deploying. It tracks applied
+migrations in a `schema_migrations` table, applies `schema.sql` on a
+brand-new database, skips columns that already exist on databases
+migrated by hand, and is safe to re-run (a second run is a no-op):
 
 ```bash
 npm run db:migrate:remote
@@ -152,11 +153,11 @@ npm run deploy
   management columns; flags the seeded `user` participant as admin.
 - `migrations/0002_chat_features.sql` (0.4.0): replies, pinned
   notice, read receipts, and reactions.
-- `migrations/0003_mentions.sql` (0.5.0): @mention aliases
-  (주인님/듀엣/똑똑이 for the seeded trio) and the message_mentions
-  table.
-- `migrations/0004_cheokcheoki.sql` (0.6.0): Claude Duet's room name
-  becomes 척척이 (display name + aliases; @듀엣 keeps working).
+- `migrations/0003_mentions.sql` (0.5.0): participants gain the
+  `aliases` column and the message_mentions table. Alias values come
+  from the seed / naming popup, never from a migration.
+- `migrations/0004_agent_naming.sql`: intentionally a no-op (agent
+  names are per-deployment config); kept for numbering stability.
 - `migrations/0005_attachments.sql` (0.7.0): attachments table.
   Also create the KV namespace (step 3) before deploying, or uploads
   will 503.
@@ -174,12 +175,20 @@ npm run deploy
   name suggestions). Run it before deploying 0.9.0 — auth reads the
   column on every request.
 
-Optional (0.6.0): Telegram alert when 척척이 is @mentioned. Create a
-bot with @BotFather, find your chat id, and add `TELEGRAM_BOT_TOKEN`
-and `TELEGRAM_CHAT_ID` as Worker secrets in the Cloudflare dashboard
-(Workers & Pages → duet-room → Settings → Variables and Secrets).
-See README.md for the walkthrough. Without the secrets the feature
-is a no-op.
+Optional (0.6.0): Telegram alert when a watched participant is
+@mentioned. Create a bot with @BotFather, find your chat id, and add
+`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as Worker secrets in the
+Cloudflare dashboard (Workers & Pages → duet-room → Settings →
+Variables and Secrets). Watched ids: `MENTION_NOTIFY_PARTICIPANT_IDS`
+(comma-separated, default `duet`, empty disables). See README.md for
+the walkthrough. Without the secrets the feature is a no-op.
+
+Uploads (0.10.0): daily per-participant quota defaults to 100 files /
+200MB (`UPLOAD_DAILY_LIMIT_COUNT` / `UPLOAD_DAILY_LIMIT_BYTES`), and
+unattached uploads expire after `UNATTACHED_FILE_TTL_HOURS` (default
+24), swept by the hourly cron trigger in `wrangler.jsonc`,
+opportunistically on upload, or via admin `POST /api/files/cleanup`.
+No migration needed for 0.10.0.
 
 After deploying, sign in to the web chat with the user token and use
 **참여자 관리** to invite more humans or agents; each invite token is

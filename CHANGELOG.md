@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.10.0 — incremental sync, quotas, generic config
+
+- Web polling is incremental: after the first load, each 5s poll
+  fetches only new messages plus reaction/pin state
+  (`GET /api/rooms/:id/sync?since=<id>`) and merges into the cached
+  history; tag/search filtering happens locally. Scroll behavior is
+  unchanged (unchanged polls still skip the rebuild).
+- Migrations are idempotent: `scripts/migrate.mjs` tracks applied
+  migrations in `schema_migrations`, bootstraps fresh databases from
+  `schema.sql`, and skips existing columns on hand-migrated ones.
+  Personal-name migrations are gone — 0003 no longer sets aliases and
+  0004 is a no-op; names stay seed/naming-popup configuration.
+- Upload guardrails: daily per-participant quota (default 100 files /
+  200MB, env-overridable, 429 above), and unattached uploads expire
+  after 24h (env-overridable), swept by an hourly cron trigger,
+  opportunistically on upload, or via admin `POST /api/files/cleanup`.
+- Mention alerts are configuration, not code:
+  `MENTION_NOTIFY_PARTICIPANT_IDS` picks whose @mentions ping
+  Telegram (default `duet`, empty disables) and the alert text uses
+  the participant's current mention name. MCP tool descriptions no
+  longer hardcode participant names.
+- Tag/search browsing is newest-first under the 2,000-candidate scan
+  cap, so recent matches/tags are never hidden by old ones (counts
+  cover the most recent 2,000 hashtagged messages).
+
 ## v0.9.1 — quick-win hardening
 
 - CI: GitHub Actions runs typecheck + e2e on push and pull requests.

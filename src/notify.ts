@@ -1,7 +1,16 @@
 /**
- * Optional Telegram notification when 척척이 (participant id "duet") is
- * @mentioned. Duet cannot be woken by an outside message, so instead the
- * room pings the human on Telegram and they nudge Duet in its app.
+ * Optional Telegram notification when a watched participant is
+ * @mentioned. Some agents (e.g. Claude Duet) cannot be woken by an
+ * outside message, so instead the room pings the human on Telegram
+ * and they nudge the agent in its app.
+ *
+ * Which participants trigger the ping is configuration, not code:
+ *   MENTION_NOTIFY_PARTICIPANT_IDS  comma-separated participant ids,
+ *                                   e.g. "duet" or "duet,muse".
+ *                                   Defaults to "duet" (the original
+ *                                   behavior); set to "" to disable.
+ * The name in the alert text is the participant's current mention
+ * name from the database, so renames are reflected automatically.
  *
  * Configured with two Worker secrets (never hardcode them):
  *   TELEGRAM_BOT_TOKEN  BotFather bot token
@@ -14,12 +23,23 @@
  * background via ctx.waitUntil and swallows its own errors.
  */
 
+import { mentionNameFor, parseAliases } from "./mentions.js";
 import type { Env, Message } from "./types.js";
 
-const DUET_PARTICIPANT_ID = "duet";
+const DEFAULT_NOTIFY_IDS = ["duet"];
 const PREVIEW_CHARS = 200;
 
 let loggedUnconfigured = false;
+
+/** Participant ids whose @mentions ping Telegram (see header). */
+export function mentionNotifyIds(env: Env): string[] {
+  const raw = env.MENTION_NOTIFY_PARTICIPANT_IDS;
+  if (raw === undefined) return DEFAULT_NOTIFY_IDS;
+  return raw
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+}
 
 function preview(body: string): string {
   const chars = [...body];
@@ -27,7 +47,32 @@ function preview(body: string): string {
   return chars.slice(0, PREVIEW_CHARS).join("") + "…";
 }
 
-async function sendTelegram(env: Env, message: Message): Promise<void> {
+/** Current @mention name for a participant id, falling back to the id. */
+async function mentionName(env: Env, participantId: string): Promise<string> {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT display_name, aliases FROM participants WHERE id = ?`,
+    )
+      .bind(participantId)
+      .first<{ display_name: string; aliases: string }>();
+    if (row) {
+      return mentionNameFor({
+        id: participantId,
+        displayName: row.display_name,
+        aliases: parseAliases(row.aliases),
+      });
+    }
+  } catch {
+    // A failed lookup must not lose the alert; the id still reads fine.
+  }
+  return participantId;
+}
+
+async function sendTelegram(
+  env: Env,
+  message: Message,
+  mentionedId: string,
+): Promise<void> {
   const token = env.TELEGRAM_BOT_TOKEN;
   const chatId = env.TELEGRAM_CHAT_ID;
   if (!token || !chatId) {
@@ -45,8 +90,9 @@ async function sendTelegram(env: Env, message: Message): Promise<void> {
     /\/+$/,
     "",
   );
+  const name = await mentionName(env, mentionedId);
   const text =
-    `🔔 듀엣방 @척척이 멘션 (#${message.id})\n` +
+    `🔔 듀엣방 @${name} 멘션 (#${message.id})\n` +
     `${message.authorName}: ${preview(message.body)}\n\n` +
     `메인 채팅에서 "듀엣방 확인하고 답장해줘"`;
 
@@ -69,22 +115,29 @@ async function sendTelegram(env: Env, message: Message): Promise<void> {
 }
 
 /**
- * If `message` @mentions 척척이 and someone else wrote it, notify on
- * Telegram in the background. Detection uses the stored mentions on
- * the message, so @척척이 / @듀엣 / @duet all trigger consistently.
+ * If `message` @mentions a watched participant (and someone else wrote
+ * it), notify on Telegram in the background, once per watched mention.
+ * Detection uses the stored mentions on the message, so every alias
+ * of the participant triggers consistently.
  */
-export function notifyDuetMention(
+export function notifyMention(
   env: Env,
   ctx: ExecutionContext | undefined,
   message: Message,
 ): void {
-  if (message.authorId === DUET_PARTICIPANT_ID) return;
-  if (!message.mentions.includes(DUET_PARTICIPANT_ID)) return;
-  const task = sendTelegram(env, message);
-  if (ctx) {
-    ctx.waitUntil(task);
-  } else {
-    // No execution context (tests): still never surface a rejection.
-    void task.catch(() => {});
+  const watched = mentionNotifyIds(env).filter(
+    (id) => id !== message.authorId && message.mentions.includes(id),
+  );
+  for (const id of watched) {
+    const task = sendTelegram(env, message, id);
+    if (ctx) {
+      ctx.waitUntil(task);
+    } else {
+      // No execution context (tests): still never surface a rejection.
+      void task.catch(() => {});
+    }
   }
 }
+
+/** @deprecated Renamed to notifyMention; kept for older imports. */
+export const notifyDuetMention = notifyMention;

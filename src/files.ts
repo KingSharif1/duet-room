@@ -16,6 +16,37 @@ import type { Attachment, Env, Participant } from "./types.js";
 export const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10MB
 export const MAX_ATTACHMENTS_PER_MESSAGE = 4;
 
+/** Daily upload caps per participant (env-overridable, see types.ts). */
+export const DEFAULT_UPLOAD_DAILY_LIMIT_COUNT = 100;
+export const DEFAULT_UPLOAD_DAILY_LIMIT_BYTES = 200 * 1024 * 1024;
+/** Hours an unattached upload survives before cleanup (env-overridable). */
+export const DEFAULT_UNATTACHED_TTL_HOURS = 24;
+
+function positiveInt(raw: string | undefined, fallback: number): number {
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+export function uploadLimits(env: Env): { count: number; bytes: number } {
+  return {
+    count: positiveInt(
+      env.UPLOAD_DAILY_LIMIT_COUNT,
+      DEFAULT_UPLOAD_DAILY_LIMIT_COUNT,
+    ),
+    bytes: positiveInt(
+      env.UPLOAD_DAILY_LIMIT_BYTES,
+      DEFAULT_UPLOAD_DAILY_LIMIT_BYTES,
+    ),
+  };
+}
+
+export function unattachedTtlHours(env: Env): number {
+  return positiveInt(
+    env.UNATTACHED_FILE_TTL_HOURS,
+    DEFAULT_UNATTACHED_TTL_HOURS,
+  );
+}
+
 /** Allowed extension -> canonical content type served back. */
 const ALLOWED_TYPES: Record<string, string> = {
   png: "image/png",
@@ -133,6 +164,34 @@ export async function uploadFile(
     );
   }
 
+  // Daily quota (UTC day): bounds KV growth from a runaway client.
+  // Counts every upload today, attached or not.
+  const limits = uploadLimits(env);
+  const usage = await env.DB.prepare(
+    `SELECT COUNT(*) AS upload_count,
+            COALESCE(SUM(size), 0) AS upload_bytes
+       FROM attachments
+      WHERE uploader_id = ?
+        AND created_at >= datetime('now', 'start of day')`,
+  )
+    .bind(participant.id)
+    .first<{ upload_count: number; upload_bytes: number }>();
+  if (
+    (usage?.upload_count ?? 0) >= limits.count ||
+    (usage?.upload_bytes ?? 0) + file.size > limits.bytes
+  ) {
+    throw new RoomError(
+      `오늘 업로드 한도에 닿았어요. (하루 최대 ${limits.count}개, ` +
+        `${Math.round(limits.bytes / 1024 / 1024)}MB) 내일 다시 올려주세요.`,
+      429,
+    );
+  }
+
+  // Opportunistic cleanup of expired unattached uploads, so orphans
+  // do not accumulate even without the scheduled trigger. Best-effort:
+  // a cleanup failure never blocks the upload itself.
+  await cleanupUnattachedFiles(env).catch(() => {});
+
   const id = crypto.randomUUID();
   const bytes = await file.arrayBuffer();
   const createdAt = new Date().toISOString();
@@ -193,4 +252,46 @@ export async function downloadFile(
       "content-security-policy": "default-src 'none'; sandbox",
     },
   });
+}
+
+/**
+ * Delete unattached uploads older than the TTL (default 24h): files
+ * that were uploaded but never sent with a message. Removes both the
+ * KV bytes and the metadata row. Attached files are never touched.
+ * Runs opportunistically on upload, from the hourly scheduled
+ * trigger, and via the admin cleanup endpoint. Returns how many
+ * files were removed (one bounded batch per call).
+ */
+export async function cleanupUnattachedFiles(
+  env: Env,
+  batchLimit = 50,
+): Promise<{ deleted: number }> {
+  const kv = env.FILES;
+  if (!kv) return { deleted: 0 };
+  const ttl = unattachedTtlHours(env);
+  const { results } = await env.DB.prepare(
+    `SELECT id FROM attachments
+      WHERE message_id IS NULL
+        AND created_at < datetime('now', ?)
+      ORDER BY created_at ASC
+      LIMIT ?`,
+  )
+    .bind(`-${ttl} hours`, batchLimit)
+    .all<{ id: string }>();
+
+  let deleted = 0;
+  for (const row of results) {
+    // Re-check unattached at delete time: a send may have claimed the
+    // file between the SELECT and now.
+    const removed = await env.DB.prepare(
+      `DELETE FROM attachments WHERE id = ? AND message_id IS NULL`,
+    )
+      .bind(row.id)
+      .run();
+    if (removed.meta.changes === 1) {
+      await kv.delete(row.id).catch(() => {});
+      deleted++;
+    }
+  }
+  return { deleted };
 }

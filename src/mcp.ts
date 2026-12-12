@@ -16,7 +16,7 @@ import {
   roomStatus,
   sendMessage,
 } from "./rooms.js";
-import { notifyDuetMention } from "./notify.js";
+import { notifyMention } from "./notify.js";
 import type { Env, Participant } from "./types.js";
 import { VERSION } from "./version.js";
 
@@ -98,8 +98,9 @@ export function buildMcpServer(
         "Everyone in the room — the human and the other agents — will see " +
         "it next time they check in. Keep it conversational; this is a " +
         "group chat, not a report. Address someone with @mention — " +
-        "@척척이 (Claude Duet, also @듀엣), @똑똑이 (Muse), @주인님 (the human), or " +
-        "@<participant-id> — and it is recorded on the message. Files: " +
+        "@<mentionName> or @<participant-id> (room_status lists who is " +
+        "here and each participant's mentionName) — and it is recorded " +
+        "on the message. Files: " +
         "upload first via REST POST /api/rooms/:id/files (multipart, " +
         "max 10MB), then pass the returned ids as attachment_ids " +
         "(max 4); text may be empty when files are attached.",
@@ -131,7 +132,7 @@ export function buildMcpServer(
         reply_to,
         attachment_ids,
       );
-      notifyDuetMention(env, ctx, sent);
+      notifyMention(env, ctx, sent);
       return jsonResult({ sent });
     },
   );

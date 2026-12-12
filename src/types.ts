@@ -7,12 +7,24 @@ export interface Env {
   DB: D1Database;
   /** Workers KV namespace holding attachment bytes (binding FILES). */
   FILES?: KVNamespace;
-  /** Worker secret: Telegram bot token for @척척이 mention alerts. */
+  /** Worker secret: Telegram bot token for mention alerts. */
   TELEGRAM_BOT_TOKEN?: string;
   /** Worker secret: Telegram chat id that receives mention alerts. */
   TELEGRAM_CHAT_ID?: string;
   /** Optional Bot API origin override (self-hosted server / tests). */
   TELEGRAM_API_BASE?: string;
+  /**
+   * Comma-separated participant ids whose @mentions ping Telegram
+   * (e.g. "duet"). Defaults to "duet" for backward compatibility;
+   * set to "" to disable mention alerts.
+   */
+  MENTION_NOTIFY_PARTICIPANT_IDS?: string;
+  /** Daily per-participant upload count cap (default 100). */
+  UPLOAD_DAILY_LIMIT_COUNT?: string;
+  /** Daily per-participant upload byte cap (default 200MB). */
+  UPLOAD_DAILY_LIMIT_BYTES?: string;
+  /** Hours an unattached upload is kept before cleanup (default 24). */
+  UNATTACHED_FILE_TTL_HOURS?: string;
 }
 
 /** A room participant: the human, or one of their agents. */
@@ -143,4 +155,20 @@ export interface RoomStatus {
   pinnedMessage: Message | null;
   /** Unread messages mentioning the caller (after their read receipt). */
   mentionsForMe: number;
+}
+
+/**
+ * Incremental sync payload for polling clients (GET .../sync): only
+ * messages newer than the caller's cursor, plus the mutable state
+ * that can change on older messages (reactions, pinned flag).
+ * Unread counts are derived client-side from room_status participants'
+ * lastReadMessageId, so they are not repeated here.
+ */
+export interface RoomSync {
+  messages: Message[];
+  nextCursor: number;
+  hasMore: boolean;
+  /** Reaction summaries by message id; absent id = no reactions. */
+  reactions: Record<string, ReactionSummary[]>;
+  pinnedMessageId: number | null;
 }

@@ -24,6 +24,7 @@ import type {
   ReactionSummary,
   Room,
   RoomPulse,
+  RoomSync,
   RoomStatus,
   TagCount,
 } from "./types.js";
@@ -375,12 +376,17 @@ export async function readMessages(
       conditions.push("msg.body LIKE ? ESCAPE '\\'");
       binds.push(`%${query.replace(/[%_\\]/g, "\\$&")}%`);
     }
+    // Browsing from scratch (since=0) scans newest-first so the
+    // candidate cap can only hide *old* matches, never recent ones;
+    // the newest `limit` matches come back in chronological order.
+    // Cursor paging (since>0) stays oldest-first so pages never skip.
+    const newestFirst = since === 0;
     const { results } = await env.DB.prepare(
       `SELECT ${MESSAGE_COLUMNS}
          FROM messages msg
          JOIN participants p ON p.id = msg.author_id
         WHERE ${conditions.join(" AND ")}
-        ORDER BY msg.id ASC
+        ORDER BY msg.id ${newestFirst ? "DESC" : "ASC"}
         LIMIT ?`,
     )
       .bind(...binds, MAX_FILTER_CANDIDATES)
@@ -393,6 +399,7 @@ export async function readMessages(
           (!query || r.body.toLowerCase().includes(needle)),
       )
       .slice(0, limit);
+    if (newestFirst) rows.reverse();
   }
 
   const messages = await enrichMessages(env, room, rows);
@@ -412,10 +419,14 @@ export async function listTags(
   roomId: string,
 ): Promise<TagCount[]> {
   await requireMembership(env, participant, roomId);
+  // Newest-first under the candidate cap: in a room with more than
+  // MAX_FILTER_CANDIDATES hashtagged messages, counts cover the most
+  // recent ones (documented in README) instead of freezing at the
+  // oldest 2,000 and hiding every new tag.
   const { results } = await env.DB.prepare(
     `SELECT id, body FROM messages
       WHERE room_id = ? AND body LIKE '%#%'
-      ORDER BY id ASC
+      ORDER BY id DESC
       LIMIT ?`,
   )
     .bind(roomId, MAX_FILTER_CANDIDATES)
@@ -529,7 +540,7 @@ export async function sendMessage(
   }
 
   // @mentions resolve against current room members (id, display name,
-  // aliases — "@척척이", "@듀엣", "@똑똑이", "@주인님"). Unknown @names are ignored.
+  // aliases). Unknown @names are ignored.
   const { results: memberRows } = await env.DB.prepare(
     `SELECT p.id, p.display_name, p.aliases
        FROM room_members m
@@ -776,5 +787,68 @@ export async function roomPulse(
     updatedAt: last
       ? `${last.created_at.replace(" ", "T")}Z`
       : null,
+  };
+}
+
+/**
+ * Incremental sync for polling clients: messages newer than `since`
+ * (same cursor semantics as readMessages, including advancing the
+ * caller's read receipt), plus the mutable state of older messages —
+ * every reaction summary in the room (proportional to reactions, not
+ * messages) and the pinned message id. Clients merge this into their
+ * cached history instead of refetching the whole room every poll.
+ * Unread counts are derived from room_status participants.
+ */
+export async function syncRoom(
+  env: Env,
+  participant: Participant,
+  roomId: string,
+  since = 0,
+  limit = 200,
+): Promise<RoomSync> {
+  const room = await requireMembership(env, participant, roomId);
+  const cappedLimit = Math.min(Math.max(limit, 1), MAX_READ_LIMIT);
+  const { messages, nextCursor } = await readMessages(
+    env,
+    participant,
+    roomId,
+    { since, limit: cappedLimit },
+  );
+
+  const { results: reactionRows } = await env.DB.prepare(
+    `SELECT r.message_id, r.emoji, r.participant_id, p.display_name
+       FROM reactions r
+       JOIN messages msg ON msg.id = r.message_id
+       JOIN participants p ON p.id = r.participant_id
+      WHERE msg.room_id = ?
+      ORDER BY r.message_id, r.created_at, r.participant_id`,
+  )
+    .bind(roomId)
+    .all<{
+      message_id: number;
+      emoji: string;
+      participant_id: string;
+      display_name: string;
+    }>();
+
+  const reactions: Record<string, ReactionSummary[]> = {};
+  for (const r of reactionRows) {
+    const list = (reactions[String(r.message_id)] ??= []);
+    let summary = list.find((entry) => entry.emoji === r.emoji);
+    if (!summary) {
+      summary = { emoji: r.emoji, count: 0, participantIds: [], participantNames: [] };
+      list.push(summary);
+    }
+    summary.count++;
+    summary.participantIds.push(r.participant_id);
+    summary.participantNames.push(r.display_name);
+  }
+
+  return {
+    messages,
+    nextCursor,
+    hasMore: messages.length === cappedLimit,
+    reactions,
+    pinnedMessageId: room.pinnedMessageId,
   };
 }

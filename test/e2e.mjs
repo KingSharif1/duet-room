@@ -139,6 +139,7 @@ const server = spawn(
     "--var", "TELEGRAM_BOT_TOKEN:e2e-fake-bot-token",
     "--var", `TELEGRAM_CHAT_ID:${TELEGRAM_CHAT_ID}`,
     "--var", `TELEGRAM_API_BASE:${telegramBase}`,
+    "--var", "UPLOAD_DAILY_LIMIT_COUNT:12",
   ],
   { stdio: ["ignore", "pipe", "pipe"], env: wranglerEnv, detached: true },
 );
@@ -161,7 +162,7 @@ try {
   check("web chat UI is served at /",
     home.status === 200 &&
       (home.headers.get("cache-control") ?? "").includes("no-store") &&
-      homeHtml.includes("v0.9.1") &&
+      homeHtml.includes("v0.10.0") &&
       homeHtml.includes("js-error-banner") &&
       homeHtml.includes("unhandledrejection") &&
       homeHtml.includes("오류: ") &&
@@ -236,6 +237,11 @@ try {
       homeHtml.includes("suppressScrollTracking") &&
       homeHtml.includes("overflow-anchor: none") &&
       homeHtml.includes("requestAnimationFrame"));
+  check("polling is incremental (sync cursor merge, local filter)",
+    homeHtml.includes("/sync?since=") &&
+      homeHtml.includes("syncCursor") &&
+      homeHtml.includes("visibleMessages") &&
+      homeHtml.includes("applyMutableState"));
   check("attachment images reserve their box before load",
     homeHtml.includes("imageSizeCache") &&
       homeHtml.includes("applyImageSize") &&
@@ -251,7 +257,7 @@ try {
     (home.headers.get("content-security-policy") ?? "").includes("frame-ancestors 'none'") &&
       home.headers.get("x-frame-options") === "DENY");
   const health = await fetch(`${BASE}/health`).then((r) => r.json());
-  check("health reports version 0.9.1", health.ok === true && health.version === "0.9.1");
+  check("health reports version 0.10.0", health.ok === true && health.version === "0.10.0");
 
   console.log("\n--- conversation transcript ---");
 
@@ -936,6 +942,29 @@ try {
     check("telegram unit: someone else mentioned -> no fetch",
       unitCalls.length === 0);
 
+    // Watched ids are configuration: "muse" pings for muse mentions
+    // (name falls back to the id without a DB), "" disables alerts.
+    ctx = fakeCtx();
+    notifyDuetMention(
+      { TELEGRAM_BOT_TOKEN: "t", TELEGRAM_CHAT_ID: "1",
+        MENTION_NOTIFY_PARTICIPANT_IDS: "muse" },
+      ctx, fakeMessage({ mentions: ["muse"] }),
+    );
+    await ctx.settle();
+    check("telegram unit: configured participant id pings",
+      unitCalls.length === 1 &&
+        unitCalls[0].body.text.includes("@muse 멘션"));
+    unitCalls = [];
+    ctx = fakeCtx();
+    notifyDuetMention(
+      { TELEGRAM_BOT_TOKEN: "t", TELEGRAM_CHAT_ID: "1",
+        MENTION_NOTIFY_PARTICIPANT_IDS: "" },
+      ctx, fakeMessage(),
+    );
+    await ctx.settle();
+    check("telegram unit: empty config disables alerts",
+      unitCalls.length === 0);
+
     globalThis.fetch = async () => { throw new Error("network down"); };
     ctx = fakeCtx();
     notifyDuetMention(
@@ -980,6 +1009,63 @@ try {
       pulseAfter.lastMessageId > pulse.lastMessageId &&
       pulseAfter.lastSenderId === "user" &&
       JSON.stringify(pulseAfter.lastMentions) === "[]");
+
+  // 9b. Incremental sync + newest-first filtered reads (v0.10.0).
+  console.log("\n--- sync / search ---");
+  const syncCursor0 = pulseAfter.lastMessageId;
+  const syncMsg = await rest(TOKENS.muse, "/api/rooms/lobby/messages", {
+    method: "POST", body: JSON.stringify({ text: `동기화 확인 (${MARK})` }),
+  });
+  await rest(TOKENS.user, `/api/rooms/lobby/messages/${pulsePost.data.sent.id}/reactions`, {
+    method: "POST", body: JSON.stringify({ emoji: "👍" }),
+  });
+  await rest(TOKENS.user, "/api/rooms/lobby/pin", {
+    method: "POST", body: JSON.stringify({ message_id: pulsePost.data.sent.id }),
+  });
+  const sync1 = await rest(TOKENS.user,
+    `/api/rooms/lobby/sync?since=${syncCursor0}`);
+  check("sync returns only messages after the cursor",
+    sync1.status === 200 &&
+      sync1.data.messages.length === 1 &&
+      sync1.data.messages[0].id === syncMsg.data.sent.id &&
+      sync1.data.nextCursor === syncMsg.data.sent.id &&
+      sync1.data.hasMore === false);
+  check("sync carries reactions + pin state for older messages",
+    (sync1.data.reactions[String(pulsePost.data.sent.id)] || [])
+      .some((r) => r.emoji === "👍" && r.participantIds.includes("user")) &&
+      sync1.data.pinnedMessageId === pulsePost.data.sent.id);
+  const sync2 = await rest(TOKENS.user,
+    `/api/rooms/lobby/sync?since=${syncMsg.data.sent.id}`);
+  check("sync at head is an empty delta",
+    sync2.data.messages.length === 0 &&
+      sync2.data.nextCursor === syncMsg.data.sent.id);
+  const syncForbidden = await rest(TOKENS.duet, "/api/rooms/secret/sync?since=0");
+  check("sync non-member rejected (404)", syncForbidden.status === 404);
+  await rest(TOKENS.user, "/api/rooms/lobby/pin", { method: "DELETE" });
+
+  const tagMark = `synctag${Date.now()}`;
+  const tagIds = [];
+  for (let i = 1; i <= 3; i++) {
+    const postedTag = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+      method: "POST",
+      body: JSON.stringify({ text: `#${tagMark} 항목 ${i} (${MARK})` }),
+    });
+    tagIds.push(postedTag.data.sent.id);
+  }
+  const tagNewest = await rest(TOKENS.user,
+    `/api/rooms/lobby/messages?tag=${tagMark}&limit=2`);
+  check("tag browse returns newest matches, chronological",
+    JSON.stringify(tagNewest.data.messages.map((m) => m.id)) ===
+      JSON.stringify([tagIds[1], tagIds[2]]));
+  const searchNewest = await rest(TOKENS.user,
+    `/api/rooms/lobby/messages?q=${encodeURIComponent(tagMark)}&limit=1`);
+  check("search browse returns the newest match",
+    searchNewest.data.messages.length === 1 &&
+      searchNewest.data.messages[0].id === tagIds[2]);
+  const tagList = await rest(TOKENS.user, "/api/rooms/lobby/tags");
+  check("tag list includes the new tag with count",
+    tagList.data.tags.some((t) => t.tag === tagMark && t.count === 3 &&
+      t.lastMessageId === tagIds[2]));
 
   // 10. Attachments: upload (KV), download, message payloads, ACLs.
   console.log("\n--- attachments ---");
@@ -1142,6 +1228,53 @@ try {
   check("attachment from another room rejected (400)", crossRoom.status === 400);
   const dlMissing = await download(TOKENS.user, "00000000-0000-0000-0000-000000000000");
   check("unknown file id is 404", dlMissing.status === 404);
+
+  // 10b. Daily upload quota + expired unattached cleanup (v0.10.0).
+  // Dev server runs with UPLOAD_DAILY_LIMIT_COUNT=12 (see spawn args).
+  console.log("\n--- upload quota / cleanup ---");
+  const quotaInvite = await rest(TOKENS.user, "/api/participants", {
+    method: "POST",
+    body: JSON.stringify({
+      id: "quota-agent", display_name: "Quota Agent", kind: "agent",
+    }),
+  });
+  const quotaToken = quotaInvite.data.token;
+  let quotaOk = 0;
+  for (let i = 0; i < 12; i++) {
+    const up = await upload(quotaToken, "lobby", `q${i}.txt`,
+      new TextEncoder().encode("x"), "text/plain");
+    if (up.status === 201) quotaOk++;
+  }
+  const quotaOver = await upload(quotaToken, "lobby", "q-over.txt",
+    new TextEncoder().encode("x"), "text/plain");
+  check("daily upload quota: 12 ok, 13th rejected (429)",
+    quotaOk === 12 && quotaOver.status === 429 &&
+      quotaOver.data.error.includes("업로드 한도"));
+
+  const orphan = await upload(TOKENS.muse, "lobby", "orphan.txt",
+    new TextEncoder().encode("orphan"), "text/plain");
+  check("orphan upload stored unattached", orphan.status === 201);
+  // Backdate the orphan (and an attached file) past the 24h TTL.
+  wrangler([
+    "d1", "execute", "duet-room", "--local", `--persist-to=${stateDir}`,
+    "--command",
+    `UPDATE attachments SET created_at = datetime('now', '-2 days') ` +
+      `WHERE id IN ('${orphan.data.file.id}', '${upPng.data.file.id}')`,
+  ]);
+  const cleanupForbidden = await rest(TOKENS.duet, "/api/files/cleanup", {
+    method: "POST", body: "{}",
+  });
+  check("cleanup is admin-only (403)", cleanupForbidden.status === 403);
+  const cleanup = await rest(TOKENS.user, "/api/files/cleanup", {
+    method: "POST", body: "{}",
+  });
+  check("admin cleanup deletes expired unattached files",
+    cleanup.status === 200 && cleanup.data.deleted >= 1);
+  const dlOrphan = await download(TOKENS.user, orphan.data.file.id);
+  check("cleaned orphan is gone (404)", dlOrphan.status === 404);
+  const dlAttachedOld = await download(TOKENS.user, upPng.data.file.id);
+  check("attached file survives cleanup regardless of age",
+    dlAttachedOld.status === 200);
 
   // 11. Telegram approval flow: create -> buttons -> webhook decision.
   console.log("\n--- telegram approvals ---");

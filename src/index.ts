@@ -10,6 +10,8 @@
  *   GET  /api/rooms/:id/messages          for clients that speak plain HTTP
  *   POST /api/rooms/:id/messages          (the Muse client in client/)
  *   GET  /api/rooms/:id/status
+ *   GET  /api/rooms/:id/sync              incremental poll: new messages
+ *                                         + reactions/pin state
  *   GET  /api/rooms/:id/pulse             NO AUTH: activity metadata only
  *                                         (counts/last id/sender/mentions/time),
  *                                         for secret-free watcher scripts
@@ -21,6 +23,8 @@
  *   DELETE /api/rooms/:id/messages/:mid/reactions  remove my reaction
  *   POST /api/rooms/:id/files             upload one file (multipart)
  *   GET  /api/files/:id                   download (auth + room member)
+ *   POST /api/files/cleanup               admin: delete expired
+ *                                         unattached uploads
  *   (messages GET accepts ?tag= and ?q= filters; POST accepts reply_to
  *    and attachment_ids from the upload route)
  *   POST /api/approvals                   agent/admin: approval request
@@ -50,9 +54,9 @@ import {
   setupTelegramWebhook,
 } from "./approvals.js";
 import { authenticate } from "./auth.js";
-import { downloadFile, uploadFile } from "./files.js";
+import { cleanupUnattachedFiles, downloadFile, uploadFile } from "./files.js";
 import { buildMcpServer } from "./mcp.js";
-import { notifyDuetMention } from "./notify.js";
+import { notifyMention } from "./notify.js";
 import {
   createParticipant,
   deleteParticipant,
@@ -72,6 +76,7 @@ import {
   roomPulse,
   roomStatus,
   sendMessage,
+  syncRoom,
 } from "./rooms.js";
 import type { Env, Participant } from "./types.js";
 import { VERSION } from "./version.js";
@@ -307,6 +312,16 @@ async function handleApi(
     return json({ rooms: await listRooms(env, participant) });
   }
 
+  if (
+    parts.length === 3 &&
+    parts[1] === "files" &&
+    parts[2] === "cleanup" &&
+    request.method === "POST"
+  ) {
+    requireAdmin(participant);
+    return json(await cleanupUnattachedFiles(env));
+  }
+
   if (parts.length === 3 && parts[1] === "files" && request.method === "GET") {
     return downloadFile(env, participant, decodeURIComponent(parts[2]));
   }
@@ -353,7 +368,7 @@ async function handleApi(
         typeof replyTo === "number" ? replyTo : undefined,
         attachmentIds,
       );
-      notifyDuetMention(env, ctx, sent);
+      notifyMention(env, ctx, sent);
       return json({ sent }, 201);
     }
     if (action === "files" && request.method === "POST") {
@@ -369,6 +384,17 @@ async function handleApi(
     }
     if (action === "status" && request.method === "GET") {
       return json(await roomStatus(env, participant, roomId));
+    }
+    if (action === "sync" && request.method === "GET") {
+      return json(
+        await syncRoom(
+          env,
+          participant,
+          roomId,
+          Number(url.searchParams.get("since") ?? 0),
+          Number(url.searchParams.get("limit") ?? 200),
+        ),
+      );
     }
     if (action === "tags" && request.method === "GET") {
       return json({ tags: await listTags(env, participant, roomId) });
@@ -434,6 +460,19 @@ async function handleApi(
 }
 
 export default {
+  /**
+   * Hourly cron (wrangler.jsonc triggers): sweep expired unattached
+   * uploads. Uploads also clean up opportunistically, so this is a
+   * backstop for quiet rooms, not the only path.
+   */
+  async scheduled(
+    _event: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext,
+  ): Promise<void> {
+    ctx.waitUntil(cleanupUnattachedFiles(env).catch(() => {}));
+  },
+
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 

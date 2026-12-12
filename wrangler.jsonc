@@ -12,8 +12,14 @@
     // Telegram chat id for mention alerts (optional; remove the vars
     // block if unused). The bot token must be a Worker secret
     // (TELEGRAM_BOT_TOKEN), never committed.
-    "TELEGRAM_CHAT_ID": "<your-telegram-chat-id>"
+    "TELEGRAM_CHAT_ID": "<your-telegram-chat-id>",
+    // Whose @mentions ping Telegram (comma-separated participant ids;
+    // default "duet", empty disables). Alert text uses the current
+    // mention name.
+    "MENTION_NOTIFY_PARTICIPANT_IDS": "duet"
   },
+  // Hourly sweep of expired unattached uploads (scheduled handler).
+  "triggers": { "crons": ["17 * * * *"] },
   "d1_databases": [
     {
       "binding": "DB",

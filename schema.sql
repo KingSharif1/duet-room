@@ -103,3 +103,9 @@ CREATE TABLE IF NOT EXISTS approvals (
 
 CREATE INDEX IF NOT EXISTS idx_approvals_status
   ON approvals (status, created_at);
+
+-- Applied-migration ledger for scripts/migrate.mjs (idempotent runner).
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  id         TEXT PRIMARY KEY, -- migration filename, e.g. '0001_participant_admin.sql'
+  applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
