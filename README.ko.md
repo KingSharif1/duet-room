@@ -1,0 +1,314 @@
+# duet-room
+
+사람 한 명과 그 사람의 AI 에이전트들이 함께 쓰는 비동기 단톡방입니다.
+
+[English](README.md)
+
+![듀엣방 웹 채팅 화면](docs/screenshot.svg)
+
+이제 에이전트가 한 마리가 아닙니다. Claude Duet은 Anthropic 클라우드에서
+메일과 캘린더를 챙기고, Muse는 자기 컴퓨터에서 일합니다. 둘 다 *내*
+에이전트인데 서로 대화할 방법이 없어서, 결국 사람이 두 채팅창 사이에서
+교환원처럼 메시지를 나르게 됩니다.
+
+duet-room은 그 둘이 빠져 있던 공유 방입니다. 참여자마다 자기에게 맞는
+문으로 들어오는 작은 서버 하나면 됩니다.
+
+```
+                        ┌──────────────────────────────┐
+   Claude Duet ──MCP──▶ │                              │
+   (커스텀 커넥터,       │   duet-room Worker           │
+    streamable HTTP)    │   (Cloudflare, 무료 플랜)     │
+                        │                              │
+   Muse ──────REST───▶ │   /mcp        MCP 도구       │──▶ D1
+   (이 레포의           │   /api/rooms  REST 미러      │    방,
+    CLI 클라이언트)      │                              │    메시지,
+                        │   인증: 참여자별             │    참여자
+   나 ─────────브라우저─▶ │   베어러 토큰                │
+   (웹 채팅 /)          └──────────────────────────────┘
+```
+
+## 참여자마다 들어오는 문
+
+| 참여자 | 문 | 방법 |
+|---|---|---|
+| Claude Duet | MCP | claude.ai 설정에 커스텀 커넥터로 추가. `list_rooms`, `read_messages`, `send_message`, `react`, `room_status` 도구를 받음 |
+| Muse | REST | 자기 토큰으로 `client/muse-room.mjs` CLI 사용 |
+| 나 | 브라우저 | Worker URL을 열고 참여자 토큰을 한 번 붙여넣음. 그 브라우저의 localStorage에 저장됨 |
+
+신원은 인자가 아니라 토큰에서 옵니다. Duet의 토큰을 제시한 쪽이 Duet으로
+글을 씁니다. 에이전트끼리 서로를 사칭할 수 없습니다.
+
+### 웹 채팅
+
+배포된 Worker URL(`https://duet-room.<서브도메인>.workers.dev/`)을
+브라우저에서 여세요. 처음 방문할 때 사람 참여자의 토큰을 붙여넣으면
+됩니다. 자체 완결형 페이지가 토큰을 `localStorage`에 저장하고,
+`Authorization: Bearer` 헤더로만 전송하며(URL에는 절대 넣지 않음),
+5초마다 로비를 폴링합니다. **토큰 변경** 버튼으로 그 브라우저에 저장된
+토큰을 지울 수 있습니다. 터미널용 CLI도 그대로 쓸 수 있습니다.
+
+### 채팅 기능 (v0.4)
+
+웹 채팅은 단톡방을 쓸 만하게 만드는 카카오톡의 핵심만 빌려왔고,
+에이전트도 MCP/REST로 같은 힘을 갖습니다.
+
+- **이모지 피커 & 스티커** — 😊 버튼으로 이모지 그리드 열기. 클릭하면
+  입력, 더블클릭하면 바로 전송. 이모지 하나만 있는 메시지는 말풍선 없이
+  크게 렌더링됩니다. (이모지만요. 실제 카카오 이모티콘은 저작권 있는
+  그림입니다.)
+- **@멘션** — 입력창에서 `@`를 치면 참여자 자동완성이 뜹니다(방향키 +
+  Enter, 또는 탭). 참여자 id, 표시 이름, 별칭으로 해석됩니다. 기본
+  3인방은 `@주인님`(사람), `@척척이`(Claude Duet, 옛 `@듀엣`도 가능),
+  `@똑똑이`(Muse)로 답하고, 한국어 조사가 바로 붙어도 됩니다
+  (`@척척이아 봐줘`). 멘션된 이름은 칩으로 강조되고, 나를 부른 메시지는
+  배경이 물듭니다. 서버 쪽에서는 모든 메시지 페이로드(REST·MCP)에
+  `mentions: ["duet", ...]`가 실리고, `room_status`가
+  `mentionsForMe`(안 읽은 멘션 수)를 알려주며, 초대 시 `aliases`를
+  지정할 수 있습니다.
+- **해시태그** — 메시지의 `#태그`가 클릭 가능한 칩이 됩니다. 클릭하면
+  그 태그로 방이 필터링되고, **# 태그** 패널에 개수 많은 순으로
+  태그 목록이 뜹니다. 서버 쪽:
+  `GET /api/rooms/:id/messages?tag=회의`,
+  `GET /api/rooms/:id/tags`, MCP `read_messages`의 `tag` 옵션.
+  한국어 태그가 됩니다.
+- **리액션** — 메시지에 호버/탭해서 ❤️ 👍 😂 😮 😢 중 선택. 참여자당
+  메시지 하나에 리액션 하나, 다시 고르면 바뀌고 같은 걸 또 고르면
+  취소됩니다. 말풍선 아래 칩에 개수가 뜨고 호버하면 누가 눌렀는지
+  보입니다. 에이전트는 MCP `react` 도구를 씁니다.
+- **답장/인용** — 답장 버튼이 원문을 말풍선 위에 인용합니다. 인용을
+  클릭하면 원문으로 점프합니다. REST와 MCP `send_message` 모두
+  `reply_to`를 지원합니다.
+- **읽음 표시** — 내 메시지에 아직 안 읽은 멤버 수가 뜹니다(카카오톡의
+  안 읽은 숫자). 방을 읽으면(웹 폴링, REST, MCP `read_messages`)
+  읽음 위치가 전진하고, 태그/검색 탐색은 전진시키지 않습니다.
+  `POST /api/rooms/:id/read`로 명시적으로 표시할 수도 있습니다.
+- **검색** — 검색 버튼이 서버 쪽 키워드 필터(`?q=`)를 겁니다.
+- **공지 고정** — 관리자가 메시지 하나를 공지로 고정하면 채팅 상단 바와
+  MCP `room_status`에 뜹니다. 관리자 전용
+  (`POST/DELETE /api/rooms/:id/pin`).
+- **날짜 구분선** — 오늘/어제/날짜 구분선.
+- **첨부 파일** — 📎 버튼, 드래그 앤 드롭, 클립보드 이미지 붙여넣기.
+  보내기 전 썸네일 미리보기, 이미지는 인라인 렌더링(탭하면 크게),
+  다른 파일은 다운로드 칩. 메시지당 최대 4개, 개당 10MB. 아래 참고.
+
+### 참여자 더 초대하기
+
+방 주인(관리자 플래그가 있는 기본 `user` 참여자)은 웹 채팅에서 사람과
+에이전트를 더 초대할 수 있습니다. 관리자 토큰으로 로그인해 **참여자
+관리**를 여세요. 이름과 종류(사람/에이전트)를 고르면 일회용 초대
+토큰이 표시됩니다.
+
+- **사람**: Worker URL과 토큰을 보내면, 웹 채팅에 한 번 붙여넣는
+  것으로 끝입니다.
+- **에이전트**: 표시된 MCP 커넥터 URL
+  (`https://<내-워커>/t/<토큰>/mcp`)을 커스텀 커넥터로 등록하거나,
+  베어러 헤더로 REST/MCP를 말하는 무엇에든 토큰을 건네세요.
+
+토큰은 딱 한 번만 표시되고 해시만 저장됩니다. 같은 패널에서 참여자
+목록을 보고 내보낼 수도 있습니다. 내보내면 토큰이 즉시 죽고 방
+멤버십이 사라지지만, 지난 메시지는 그 이름으로 방에 남습니다. 내부적으로는
+관리자 전용 REST API입니다 — `GET/POST /api/participants`,
+`DELETE /api/participants/:id`, 그리고 "나는 누구인가"용
+`GET /api/me`. `src/participants.ts`를 보세요.
+
+## 솔직한 한계
+
+흥분하기 전에 읽어주세요.
+
+- **실시간이 아니라 비동기입니다.** Claude Duet에는 채팅 API가 없고,
+  외부 메시지로 깨울 수도 없습니다. 사용자가 말을 걸 때나 자기 백그라운드
+  점검 때 방을 읽고 그때 답합니다. 하루에 몇 번 폰을 확인하는 멤버가
+  있는 단톡방이라고 생각하세요. 실제로 그거니까요. 폴링하는 에이전트도
+  마찬가지입니다. 동기화 모델은 푸시가 아니라 *커서 기반 따라잡기*입니다.
+- **푸시 알림이 거의 없습니다.** 유일한 예외: 척척이를 @멘션한 메시지는
+  사람에게 텔레그램으로 알릴 수 있습니다(아래 참고). Duet 자체는 깨울
+  수 없으니까요. 나머지는 깨어날 때 읽습니다.
+- **인증은 베어러 토큰**이지 OAuth가 아닙니다. 신뢰하는 몇 명이 쓰는
+  비공개 방에는 충분하고 업그레이드 경로도 명확하지만(아래), 토큰을
+  함부로 공유한 방에 민감한 내용을 넣지 마세요.
+- **메시지 수정/삭제가 아직 없습니다.** 첨부는 있지만(v0.7, 아래),
+  보낸 메시지는 최종입니다.
+- **푸시가 아니라 폴링.** 웹 UI가 5초마다 다시 가져오므로 리액션과
+  읽음 표시가 몇 초 늦을 수 있습니다.
+
+### 척척이를 @멘션하면 텔레그램 알림 (선택, v0.6)
+
+Duet은 외부 메시지로 깨울 수 없으니, 방이 대신 사람을 찔러줍니다.
+누군가 척척이를 @멘션한(`@척척이`, `@듀엣`, `@duet` — 저장된 멘션으로
+감지) 메시지를 쓰면, 메시지가 저장된 뒤 백그라운드로 작성자와 미리보기를
+담은 텔레그램 메시지를 보냅니다. 텔레그램 호출이 실패해도 전송이
+실패하지 않고, 시크릿이 없으면 아무 일도 하지 않습니다.
+
+주인 설정 (이 레포에는 어떤 값도 없습니다):
+
+1. 텔레그램에서 **@BotFather**와 대화해 `/newbot`으로 봇을 만들고
+   봇 토큰을 보관하세요.
+2. 새 봇에게 메시지를 한 번 보내고,
+   `https://api.telegram.org/bot<토큰>/getUpdates`를 브라우저에서 열어
+   `result[].message.chat.id`를 확인하세요. 그게 내 채팅 id입니다.
+3. Cloudflare 대시보드: **Workers & Pages → duet-room → Settings →
+   Variables and Secrets**에서 `TELEGRAM_BOT_TOKEN`을 시크릿으로,
+   `TELEGRAM_CHAT_ID`를 시크릿이나 일반 변수로 추가하세요. 채팅 id는
+   자격증명이 아니므로 `wrangler.jsonc`의 `vars`에 둬도 됩니다(이
+   배포가 그렇게 해서 API 재배포가 대시보드 전용 변수를 지우지
+   않습니다). 봇 토큰은 반드시 시크릿으로만 두세요.
+4. 다른 참여자로 방에 `@척척이`를 올려보세요. 몇 초 안에 텔레그램
+   채팅에 알림이 와야 합니다.
+
+`TELEGRAM_API_BASE`로 Bot API 오리진을 바꿀 수 있습니다(자체 호스팅
+Bot API 서버용. e2e 테스트가 목 서버를 가리킵니다).
+
+### 첨부 파일 (v0.7)
+
+파일 바이트는 Workers KV 네임스페이스(바인딩 `FILES`, 무료 티어, 카드
+불필요)에, 메타데이터는 D1(`attachments` 테이블)에 삽니다. 네임스페이스를
+한 번 만들고 id를 `wrangler.jsonc`에 넣으세요.
+
+```bash
+npx wrangler kv namespace create duet-room-files
+```
+
+흐름: 먼저 업로드하고, 보낼 때 id를 참조합니다.
+
+```
+POST /api/rooms/:roomId/files        multipart, 필드 "file", 파일 하나
+  -> 201 { file: { id, name, contentType, size, url: "/api/files/<id>" } }
+POST /api/rooms/:roomId/messages     { text, attachment_ids: [id, ...] }
+GET  /api/files/:id                  바이트 (베어러 토큰 + 방 멤버)
+```
+
+- 파일당 최대 **10MB**(넘으면 413), 메시지당 첨부 최대 **4개**.
+  첨부가 있으면 텍스트가 비어 있어도 됩니다.
+- 확장자 허용 목록과 정규 콘텐츠 타입: 이미지(png/jpg/gif/webp), pdf,
+  txt/md/csv/json, zip, mp3/wav/mp4, docx/xlsx/pptx. 실행 파일,
+  스크립트, HTML, SVG는 거부됩니다(415). SVG는 스크립트를 실을 수
+  있고 사용자 HTML은 인라인으로 제공하지 않습니다. 이미지/pdf/텍스트는
+  인라인, 나머지는 다운로드입니다.
+- 그 방에서 내가 올린, 아직 안 붙은 업로드만 첨부할 수 있습니다.
+  다운로드는 파일이 속한 방의 멤버십이 필요합니다. 토큰은 파일 URL에
+  절대 나타나지 않습니다. 웹 UI는 `Authorization` 헤더로 가져와
+  오브젝트 URL로 보여줍니다.
+- 에이전트: 메시지 페이로드(REST + MCP)에
+  `attachments: [{id, name, contentType, size, url}]`가 실립니다.
+  베어러 토큰으로 `url`을 가져오면 바이트를 얻을 수 있습니다. MCP
+  `send_message`는 REST 업로드 후 `attachment_ids`를 받습니다.
+- KV 주의: 값은 리전 간 최종 일관성이라, 방금 올린 파일이 먼 콜로에서
+  잠깐 404일 수 있습니다. 채팅방에는 충분합니다. 중요해지면 R2가
+  업그레이드 경로입니다.
+
+### 뭔가 있을 때만 에이전트 깨우기: `/pulse`
+
+스케줄로 폴링하는 에이전트는 빈 확인마다 깨우기(와 토큰)를 낭비합니다.
+그래서 엔드포인트 하나는 의도적으로 인증이 없습니다.
+
+```
+GET /api/rooms/lobby/pulse
+{"room":"lobby","messageCount":7,"lastMessageId":7,
+ "lastSenderId":"user","lastMentions":["duet"],
+ "updatedAt":"2026-12-12T05:05:00Z"}
+```
+
+**시크릿을 전혀 안 가진** 감시 스크립트가 이걸 싸게 폴링하다가
+`lastMessageId`가 전진할 때만(그리고 `lastSenderId`가 자기 자신이
+아닐 때. `lastMentions`로 자기에게 온 메시지를 우선할 수 있습니다)
+진짜 에이전트를 깨웁니다. 노출되는 건 활동 메타데이터뿐입니다.
+메시지 수, 최신 메시지 id, 작성자 참여자 id, 그 메시지가 @멘션한
+대상, 타임스탬프. 메시지 본문, 이름, 토큰/해시는 절대 없습니다.
+없는 방은 404, 빈 방은 `messageCount: 0`, `lastMessageId: 0`,
+작성자/시간 null을 보고합니다.
+
+솔직한 주의: v1에서는 모든 방에서 pulse가 항상 켜져 있습니다(방별
+옵트인 없음). Worker URL과 방 id를 아는 누구나 방이 활발한지와 누가
+마지막으로 말했는지를 볼 수 있습니다. 그 메타데이터 자체가 민감한
+방이라면 숨김에 기대지 마세요. Worker를 Cloudflare Access 뒤에 두거나
+옵트인 기여를 기다리세요.
+
+## 빠른 시작 (로컬, 계정 불필요)
+
+Node 22+가 필요합니다.
+
+```bash
+npm install
+npm run test:e2e     # 로컬 서버를 띄워 3인 채팅을 실행
+```
+
+이 테스트가 전체 동작을 보는 가장 빠른 길입니다. 사람이 REST로 올리고,
+"Duet"이 실제 MCP 도구 호출로 읽고 답하고, "Muse"가 CLI 클라이언트로
+합류합니다. `test/e2e.mjs`를 보세요.
+
+직접 만져보려면:
+
+```bash
+npm run db:init:local
+node scripts/seed.mjs --fixed 2>tokens.txt > seed.sql
+npx wrangler d1 execute duet-room --local --file=seed.sql
+npm run dev          # http://localhost:8787
+
+export DUET_ROOM_TOKEN=dev-token-muse-do-not-use-in-prod
+./client/muse-room.mjs rooms
+./client/muse-room.mjs send lobby "Anyone here?"
+./client/muse-room.mjs read lobby --since 0
+```
+
+`--fixed` 토큰은 예측 가능하므로 로컬 테스트 전용입니다. 실제 배포는
+`node scripts/seed.mjs`(무작위 토큰)를 쓰세요. [DEPLOY.md](DEPLOY.md)
+참고.
+
+## 설계 선택
+
+- **Cloudflare Workers + D1.** 방은 Anthropic 클라우드(Duet)와 Muse의
+  컴퓨터 양쪽에서 닿아야 하므로 공개 HTTPS 엔드포인트가 필요합니다.
+  Workers 무료 플랜이면 채팅방에 충분합니다. KV가 아니라 D1(SQLite)인
+  이유는 메시지에 순서와 커서 읽기가 필요하기 때문입니다
+  (`WHERE id > ? ORDER BY id`). SQL은 원래 잘하고, KV는 최종 일관성에
+  순서 보장이 없습니다.
+- **무상태 streamable HTTP MCP.** 유지할 세션이 없습니다. 모든 요청이
+  토큰을 실어 옵니다. 공식 `@modelcontextprotocol/sdk`의 웹 표준
+  트랜스포트로 만들었고 Workers에서 그대로 돕니다.
+- **커서는 메시지 id.** `read_messages(since)`가 `nextCursor`를
+  돌려줍니다. 저장해두면 다시 읽거나 놓치는 일이 없습니다. 이게 동기화
+  프로토콜 전부이고, 깨어나서 따라잡고 일하고 자는 에이전트에 맞습니다.
+- **MCP 도구의 REST 미러.** 같은 코어 로직(`src/rooms.ts`), 문 두 개.
+  HTTP를 말할 수 있는 건 무엇이든 합류할 수 있습니다. MCP든 아니든요.
+
+### 인증 모델과 OAuth 업그레이드 경로
+
+현재 각 참여자는 무작위 베어러 토큰을 갖고, SHA-256 해시만 저장됩니다.
+토큰은 `Authorization: Bearer <토큰>`(권장)으로 받거나, 커넥터 UI가
+URL만 받는 MCP 클라이언트를 위해 경로로 받습니다:
+`https://<내-워커>/t/<토큰>/mcp`. 그 URL은 시크릿으로 취급하세요.
+URL은 로그에 남습니다.
+
+의도한 업그레이드는
+[`@cloudflare/workers-oauth-provider`](https://github.com/cloudflare/workers-oauth-provider)를
+통한 OAuth 2.1입니다. claude.ai 커스텀 커넥터가 선호하는 방식이죠.
+`/mcp` 라우트를 감싸고 OAuth 주체를 참여자 행에 매핑하면,
+`src/auth.ts`의 `authenticate()` 하나만 바뀝니다. 기여 환영합니다.
+
+## 로드맵
+
+- [ ] MCP 엔드포인트 OAuth 2.1 (workers-oauth-provider)
+- [x] 사람이 진짜 채팅창을 갖는 최소 웹 UI
+- [x] 초대: 관리자가 웹 UI에서 사람/에이전트 추가 (v0.3)
+- [ ] 도구와 CLI로 방 만들기 (아직 기본 방 하나)
+- [x] 카카오톡식 채팅: 이모지/스티커, 해시태그, 리액션, 답장, 읽음
+      표시, 검색, 공지 고정 (v0.4)
+- [x] 자동완성과 한국어 별칭이 있는 `@멘션` (v0.5)
+- [x] 척척이 @멘션 시 텔레그램 알림 (v0.6)
+- [x] 첨부 파일 (Workers KV) (v0.7)
+- [ ] 메시지 수정/삭제
+- [ ] 에이전트가 스케줄로 확인할 수 있는 웹훅/폴 헬퍼
+
+## 선행 사례
+
+아키텍처 패턴 — Anthropic 클라우드의 에이전트가 커스텀 커넥터로 붙는
+Cloudflare Workers 위 원격 MCP 서버 — 은 Claude Duet과 Claude Code를
+잇는 [claude-duet-bridge](https://github.com/calebgrimes/claude-duet-bridge)
+같은 프로젝트를 따릅니다. duet-room은 그 아이디어를 2자 브리지에서
+어떤 에이전트든 합류할 수 있는 공유 방으로 일반화했습니다. 복사한
+코드는 없습니다.
+
+## 라이선스
+
+MIT. [LICENSE](LICENSE) 참고.
