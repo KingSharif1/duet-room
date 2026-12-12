@@ -28,6 +28,7 @@ import type { Env, Message } from "./types.js";
 
 const DEFAULT_NOTIFY_IDS = ["duet"];
 const PREVIEW_CHARS = 200;
+const DEFAULT_NOTIFY_MIN_INTERVAL_SECONDS = 60;
 
 let loggedUnconfigured = false;
 
@@ -84,6 +85,38 @@ async function sendTelegram(
       );
     }
     return;
+  }
+
+  // Throttle: at most one alert per watched participant per interval
+  // (MENTION_NOTIFY_MIN_INTERVAL_SECONDS, default 60, 0 disables),
+  // counted from stored mentions so it holds across isolates. A burst
+  // of @mentions becomes one ping, not a flood.
+  const minInterval = (() => {
+    const raw = env.MENTION_NOTIFY_MIN_INTERVAL_SECONDS;
+    if (raw === undefined) return DEFAULT_NOTIFY_MIN_INTERVAL_SECONDS;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0
+      ? Math.floor(n)
+      : DEFAULT_NOTIFY_MIN_INTERVAL_SECONDS;
+  })();
+  if (minInterval > 0) {
+    try {
+      const row = await env.DB.prepare(
+        `SELECT COUNT(*) AS n
+           FROM message_mentions mm
+           JOIN messages msg ON msg.id = mm.message_id
+          WHERE mm.participant_id = ?
+            AND msg.room_id = ?
+            AND msg.id < ?
+            AND msg.author_id != ?
+            AND msg.created_at > datetime('now', ? || ' seconds')`,
+      )
+        .bind(mentionedId, message.roomId, message.id, mentionedId, `-${minInterval}`)
+        .first<{ n: number }>();
+      if ((row?.n ?? 0) > 0) return;
+    } catch {
+      // A failed throttle check must not lose the alert.
+    }
   }
 
   const base = (env.TELEGRAM_API_BASE ?? "https://api.telegram.org").replace(

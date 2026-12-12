@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.11.0 — rate limits, compact MCP
+
+- Send guardrails (D1-counted, no extra binding, free-plan safe):
+  per-participant cap of 20 messages per rolling minute
+  (`MESSAGE_RATE_LIMIT_PER_MINUTE`, 0 disables), and an agent streak
+  cap — after 6 consecutive agent-authored messages in a room
+  (`AGENT_MESSAGE_STREAK_LIMIT`, 0 disables) agents get 429 until a
+  human speaks. Two agents @mentioning each other can no longer
+  loop forever.
+- Telegram mention alerts are throttled to one per watched
+  participant per 60s (`MENTION_NOTIFY_MIN_INTERVAL_SECONDS`,
+  0 disables), counted from stored mentions.
+- MCP responses are compact by default: no JSON indent, messages
+  drop repeated/display-only fields (roomId, unreadCount, empty
+  reactions/attachments, reaction names) and trim quoted originals;
+  `room_status`/`list_rooms` are trimmed too. Pass `compact: false`
+  to `read_messages` / `send_message` / `room_status` for the full
+  REST shape.
+- No migration needed.
+
 ## v0.10.1 — pulse key, authorKind
 
 - `GET /api/rooms/:id/pulse` is no longer unauthenticated: it

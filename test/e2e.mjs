@@ -141,6 +141,8 @@ const server = spawn(
     "--var", `TELEGRAM_API_BASE:${telegramBase}`,
     "--var", "UPLOAD_DAILY_LIMIT_COUNT:12",
     "--var", "PULSE_KEY:e2e-pulse-key",
+    "--var", "MESSAGE_RATE_LIMIT_PER_MINUTE:40",
+    "--var", "MENTION_NOTIFY_MIN_INTERVAL_SECONDS:0",
   ],
   { stdio: ["ignore", "pipe", "pipe"], env: wranglerEnv, detached: true },
 );
@@ -163,7 +165,7 @@ try {
   check("web chat UI is served at /",
     home.status === 200 &&
       (home.headers.get("cache-control") ?? "").includes("no-store") &&
-      homeHtml.includes("v0.10.1") &&
+      homeHtml.includes("v0.11.0") &&
       homeHtml.includes("js-error-banner") &&
       homeHtml.includes("unhandledrejection") &&
       homeHtml.includes("오류: ") &&
@@ -258,7 +260,7 @@ try {
     (home.headers.get("content-security-policy") ?? "").includes("frame-ancestors 'none'") &&
       home.headers.get("x-frame-options") === "DENY");
   const health = await fetch(`${BASE}/health`).then((r) => r.json());
-  check("health reports version 0.10.1", health.ok === true && health.version === "0.10.1");
+  check("health reports version 0.11.0", health.ok === true && health.version === "0.11.0");
 
   console.log("\n--- conversation transcript ---");
 
@@ -291,6 +293,14 @@ try {
   const seenByDuet = firstRead.messages.filter((m) => m.body.includes(MARK));
   check("duet reads the user's message", seenByDuet.length === 1);
   check("message is attributed to the user", seenByDuet[0]?.authorId === "user");
+  check("MCP read is compact by default (no roomId/unreadCount, authorKind kept)",
+    seenByDuet[0].authorKind === "human" &&
+      !("roomId" in seenByDuet[0]) && !("unreadCount" in seenByDuet[0]));
+  const fullRead = await toolJson("read_messages",
+    { room_id: "lobby", since: 0, compact: false });
+  check("MCP compact=false returns the full shape",
+    fullRead.messages[0].roomId === "lobby" &&
+      typeof fullRead.messages[0].unreadCount === "number");
 
   const duetText = `Morning! I checked the calendar — nothing urgent. (${MARK})`;
   await toolJson("send_message", { room_id: "lobby", text: duetText });
@@ -979,6 +989,17 @@ try {
     );
     await ctx.settle(); // must resolve, never reject
     check("telegram unit: fetch failure is swallowed", true);
+    // Throttle: a recent stored mention of the same participant
+    // suppresses the alert (fake DB reports one).
+    unitCalls = [];
+    const throttleEnv = {
+      TELEGRAM_BOT_TOKEN: "fake", TELEGRAM_CHAT_ID: "1",
+      DB: { prepare: () => ({ bind: () => ({ first: async () => ({ n: 1 }) }) }) },
+    };
+    notifyDuetMention(throttleEnv, ctx, fakeMessage());
+    await ctx.settle();
+    check("telegram unit: mention alert throttled by recent mention",
+      unitCalls.length === 0);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -1290,6 +1311,51 @@ try {
   const dlAttachedOld = await download(TOKENS.user, upPng.data.file.id);
   check("attached file survives cleanup regardless of age",
     dlAttachedOld.status === 200);
+
+  // 10c. Send guardrails (v0.11.0): per-minute cap + agent streak.
+  // Dev server runs with MESSAGE_RATE_LIMIT_PER_MINUTE=40.
+  console.log("\n--- rate limits ---");
+  const spamInvite = await rest(TOKENS.user, "/api/participants", {
+    method: "POST",
+    body: JSON.stringify({ id: "spam-human", display_name: "Spam Human", kind: "human" }),
+  });
+  let spamOk = 0;
+  for (let i = 0; i < 40; i++) {
+    const r = await rest(spamInvite.data.token, "/api/rooms/lobby/messages", {
+      method: "POST", body: JSON.stringify({ text: `rate ${i} (${MARK})` }),
+    });
+    if (r.status === 201) spamOk++;
+  }
+  const spamOver = await rest(spamInvite.data.token, "/api/rooms/lobby/messages", {
+    method: "POST", body: JSON.stringify({ text: `rate over (${MARK})` }),
+  });
+  check("per-minute message cap: 40 ok, 41st rejected (429)",
+    spamOk === 40 && spamOver.status === 429 &&
+      spamOver.data.error.includes("per minute"));
+  // Agent streak: 6 agent messages in a row pass, the 7th waits for
+  // a human; a human message resets the streak.
+  let streakOk = 0;
+  for (let i = 0; i < 6; i++) {
+    const r = await rest(i % 2 ? TOKENS.duet : TOKENS.muse,
+      "/api/rooms/lobby/messages", {
+        method: "POST", body: JSON.stringify({ text: `streak ${i} (${MARK})` }),
+      });
+    if (r.status === 201) streakOk++;
+  }
+  const streakOver = await rest(TOKENS.muse, "/api/rooms/lobby/messages", {
+    method: "POST", body: JSON.stringify({ text: `streak over (${MARK})` }),
+  });
+  check("agent streak cap: 6 in a row ok, 7th rejected (429)",
+    streakOk === 6 && streakOver.status === 429 &&
+      streakOver.data.error.includes("streak"));
+  const humanReset = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST", body: JSON.stringify({ text: `human reset (${MARK})` }),
+  });
+  const agentAfterHuman = await rest(TOKENS.muse, "/api/rooms/lobby/messages", {
+    method: "POST", body: JSON.stringify({ text: `after human (${MARK})` }),
+  });
+  check("human message resets the agent streak",
+    humanReset.status === 201 && agentAfterHuman.status === 201);
 
   // 11. Telegram approval flow: create -> buttons -> webhook decision.
   console.log("\n--- telegram approvals ---");

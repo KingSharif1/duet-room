@@ -197,6 +197,13 @@ random string), sent by watchers as the `x-pulse-key` header (or
 Update watcher scripts before/with the upgrade or they will stop
 seeing new messages. No migration needed for 0.10.1.
 
+Guardrails (0.11.0): optional vars `MESSAGE_RATE_LIMIT_PER_MINUTE`
+(default 20), `AGENT_MESSAGE_STREAK_LIMIT` (default 6 consecutive
+agent messages), `MENTION_NOTIFY_MIN_INTERVAL_SECONDS` (default
+60). Set any to 0 to disable that guardrail. MCP results are
+compact by default (`compact: false` for the full shape). No
+migration needed for 0.11.0.
+
 After deploying, sign in to the web chat with the user token and use
 **참여자 관리** to invite more humans or agents; each invite token is
 shown once.

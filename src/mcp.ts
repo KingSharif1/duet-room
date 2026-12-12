@@ -17,15 +17,83 @@ import {
   sendMessage,
 } from "./rooms.js";
 import { notifyMention } from "./notify.js";
-import type { Env, Participant } from "./types.js";
+import type { Env, Message, Participant, RoomStatus } from "./types.js";
 import { VERSION } from "./version.js";
 
-/** Wrap a JSON-serializable result as MCP text content. */
+/**
+ * Wrap a JSON-serializable result as MCP text content. No indent:
+ * pretty-printing costs the reading agent tokens on every call.
+ */
 function jsonResult(value: unknown) {
   return {
-    content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
+    content: [{ type: "text" as const, text: JSON.stringify(value) }],
   };
 }
+
+/**
+ * Compact message shape for MCP (the default since v0.11.0): drops
+ * fields repeated on every message (roomId), display-only state
+ * (unreadCount, pinned=false, empty reactions/attachments), reaction
+ * participant names, and trims the quoted original. Pass
+ * compact=false on read_messages / send_message / room_status for
+ * the full REST shape.
+ */
+function compactMessage(m: Message): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    id: m.id,
+    authorId: m.authorId,
+    authorName: m.authorName,
+    authorKind: m.authorKind,
+    body: m.body,
+    createdAt: m.createdAt,
+    mentions: m.mentions,
+  };
+  if (m.replyTo !== null) out.replyTo = m.replyTo;
+  if (m.replyToMessage) {
+    out.replyToMessage = {
+      id: m.replyToMessage.id,
+      authorId: m.replyToMessage.authorId,
+      authorKind: m.replyToMessage.authorKind,
+      body: m.replyToMessage.body,
+    };
+  }
+  if (m.reactions.length) {
+    out.reactions = m.reactions.map((r) => ({
+      emoji: r.emoji,
+      count: r.count,
+      participantIds: r.participantIds,
+    }));
+  }
+  if (m.pinned) out.pinned = true;
+  if (m.attachments.length) out.attachments = m.attachments;
+  return out;
+}
+
+function compactStatus(s: RoomStatus): Record<string, unknown> {
+  return {
+    room: { id: s.room.id, name: s.room.name, pinnedMessageId: s.room.pinnedMessageId },
+    participants: s.participants.map((p) => ({
+      id: p.id,
+      displayName: p.displayName,
+      kind: p.kind,
+      mentionName: p.mentionName,
+      lastMessageAt: p.lastMessageAt,
+      lastReadMessageId: p.lastReadMessageId,
+    })),
+    messageCount: s.messageCount,
+    lastActivityAt: s.lastActivityAt,
+    pinnedMessage: s.pinnedMessage ? compactMessage(s.pinnedMessage) : null,
+    mentionsForMe: s.mentionsForMe,
+  };
+}
+
+const compactArg = z
+  .boolean()
+  .default(true)
+  .describe(
+    "Compact shape (default): fewer repeated fields, cheaper to read. " +
+      "Pass false for the full REST message shape.",
+  );
 
 export function buildMcpServer(
   env: Env,
@@ -43,7 +111,16 @@ export function buildMcpServer(
         "counts and last activity. Start here to find the room id.",
       inputSchema: {},
     },
-    async () => jsonResult({ rooms: await listRooms(env, participant) }),
+    async () =>
+      jsonResult({
+        rooms: (await listRooms(env, participant)).map((r) => ({
+          id: r.id,
+          name: r.name,
+          messageCount: r.messageCount,
+          lastActivityAt: r.lastActivityAt,
+          pinnedMessageId: r.pinnedMessageId,
+        })),
+      }),
   );
 
   server.registerTool(
@@ -84,12 +161,19 @@ export function buildMcpServer(
           .string()
           .optional()
           .describe("Only messages containing this keyword"),
+        compact: compactArg,
       },
     },
-    async ({ room_id, since, limit, tag, query }) =>
-      jsonResult(
-        await readMessages(env, participant, room_id, { since, limit, tag, query }),
-      ),
+    async ({ room_id, since, limit, tag, query, compact }) => {
+      const result = await readMessages(env, participant, room_id, {
+        since, limit, tag, query,
+      });
+      return jsonResult(
+        compact
+          ? { messages: result.messages.map(compactMessage), nextCursor: result.nextCursor }
+          : result,
+      );
+    },
   );
 
   server.registerTool(
@@ -124,9 +208,10 @@ export function buildMcpServer(
           .max(4)
           .optional()
           .describe("Ids of your own unattached uploads in this room"),
+        compact: compactArg,
       },
     },
-    async ({ room_id, text, reply_to, attachment_ids }) => {
+    async ({ room_id, text, reply_to, attachment_ids, compact }) => {
       const sent = await sendMessage(
         env,
         participant,
@@ -136,7 +221,7 @@ export function buildMcpServer(
         attachment_ids,
       );
       notifyMention(env, ctx, sent);
-      return jsonResult({ sent });
+      return jsonResult({ sent: compact ? compactMessage(sent) : sent });
     },
   );
 
@@ -173,10 +258,13 @@ export function buildMcpServer(
         "@mention you. Useful before posting, to see who has been around.",
       inputSchema: {
         room_id: z.string().describe("Room id, e.g. 'lobby'"),
+        compact: compactArg,
       },
     },
-    async ({ room_id }) =>
-      jsonResult(await roomStatus(env, participant, room_id)),
+    async ({ room_id, compact }) => {
+      const status = await roomStatus(env, participant, room_id);
+      return jsonResult(compact ? compactStatus(status) : status);
+    },
   );
 
   return server;

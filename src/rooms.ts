@@ -39,6 +39,80 @@ export class RoomError extends Error {
 }
 
 const MAX_MESSAGE_CHARS = 8_000;
+const DEFAULT_RATE_LIMIT_PER_MINUTE = 20;
+const DEFAULT_AGENT_STREAK_LIMIT = 6;
+
+function envInt(raw: string | undefined, fallback: number): number {
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
+/**
+ * Abuse/loop guardrails, checked before a message is stored:
+ *  - per-participant rolling-minute cap (MESSAGE_RATE_LIMIT_PER_MINUTE,
+ *    default 20, 0 disables), counted from the messages table;
+ *  - agent streak cap (AGENT_MESSAGE_STREAK_LIMIT, default 6,
+ *    0 disables): after that many consecutive agent-authored messages
+ *    in the room, agents must wait for a human to speak. This is the
+ *    backstop that keeps two agents @mentioning each other (and the
+ *    Telegram alerts that follow) from running forever.
+ * Throws RoomError 429 when a cap is hit.
+ */
+async function checkSendLimits(
+  env: Env,
+  participant: Participant,
+  roomId: string,
+): Promise<void> {
+  const perMinute = envInt(
+    env.MESSAGE_RATE_LIMIT_PER_MINUTE,
+    DEFAULT_RATE_LIMIT_PER_MINUTE,
+  );
+  if (perMinute > 0) {
+    const row = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM messages
+        WHERE author_id = ?
+          AND created_at > datetime('now', '-60 seconds')`,
+    )
+      .bind(participant.id)
+      .first<{ n: number }>();
+    if ((row?.n ?? 0) >= perMinute) {
+      throw new RoomError(
+        `Too many messages: limit is ${perMinute} per minute. Slow down.`,
+        429,
+      );
+    }
+  }
+
+  if (participant.kind === "agent") {
+    const streakLimit = envInt(
+      env.AGENT_MESSAGE_STREAK_LIMIT,
+      DEFAULT_AGENT_STREAK_LIMIT,
+    );
+    if (streakLimit > 0) {
+      const { results } = await env.DB.prepare(
+        `SELECT p.kind AS kind
+           FROM messages msg
+           JOIN participants p ON p.id = msg.author_id
+          WHERE msg.room_id = ?
+          ORDER BY msg.id DESC
+          LIMIT ?`,
+      )
+        .bind(roomId, streakLimit)
+        .all<{ kind: string }>();
+      if (
+        results.length >= streakLimit &&
+        results.every((r) => r.kind === "agent")
+      ) {
+        throw new RoomError(
+          `Agent streak limit: ${streakLimit} agent messages in a row. ` +
+            "Wait for a human to speak before posting again.",
+          429,
+        );
+      }
+    }
+  }
+}
 const MAX_READ_LIMIT = 200;
 /** Candidate cap when filtering by hashtag/search in JS. Rooms are small. */
 const MAX_FILTER_CANDIDATES = 2_000;
@@ -494,6 +568,8 @@ export async function sendMessage(
       );
     }
   }
+
+  await checkSendLimits(env, participant, roomId);
 
   const body = text.trim();
   if (!body && !attachIds.length) {

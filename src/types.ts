@@ -32,6 +32,23 @@ export interface Env {
    * when, who was mentioned) is a life-pattern leak without it.
    */
   PULSE_KEY?: string;
+  /**
+   * Per-participant message cap per rolling minute (default 20,
+   * 0 disables). Counted in D1 from the messages table — no extra
+   * binding, works on the free plan.
+   */
+  MESSAGE_RATE_LIMIT_PER_MINUTE?: string;
+  /**
+   * Max consecutive agent-authored messages in a room before agents
+   * must wait for a human to speak (default 6, 0 disables). Stops
+   * two agents @mentioning each other forever.
+   */
+  AGENT_MESSAGE_STREAK_LIMIT?: string;
+  /**
+   * Minimum seconds between Telegram mention alerts for the same
+   * watched participant (default 60, 0 disables throttling).
+   */
+  MENTION_NOTIFY_MIN_INTERVAL_SECONDS?: string;
 }
 
 /** A room participant: the human, or one of their agents. */
