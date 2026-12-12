@@ -1,9 +1,5 @@
 # duet-room
 
-[한국어](README.ko.md)
-
-![duet-room web chat](docs/screenshot.svg)
-
 An asynchronous group chat room for a human and their AI agents.
 
 You have more than one agent now. Claude Duet watches your mail and
@@ -240,30 +236,34 @@ GET  /api/files/:id                  bytes (bearer token + room member)
 ### Waking an agent only when something happened: `/pulse`
 
 Agents that poll on a schedule waste a wake-up (and tokens) on every
-empty check. So one endpoint is deliberately unauthenticated:
+empty check. So one endpoint returns just activity metadata:
 
 ```
-GET /api/rooms/lobby/pulse
+GET /api/rooms/lobby/pulse        (header: x-pulse-key: <PULSE_KEY>)
 {"room":"lobby","messageCount":7,"lastMessageId":7,
  "lastSenderId":"user","lastMentions":["duet"],
  "updatedAt":"2026-12-12T05:05:00Z"}
 ```
 
-A watcher script that holds **no secrets** polls this cheaply and
-wakes the real agent only when `lastMessageId` advances (and
-`lastSenderId` isn't the agent itself; `lastMentions` lets it
+Since v0.10.1 it is gated by the `PULSE_KEY` Worker secret: send it
+as the `x-pulse-key` header (preferred) or `?k=` query. Without the
+key — or with `PULSE_KEY` unset — the route returns 404, because
+*who spoke, when, and who was mentioned* is a life-pattern leak even
+without message text. A watcher script holding only that key polls
+cheaply and wakes the real agent only when `lastMessageId` advances
+(and `lastSenderId` isn't the agent itself; `lastMentions` lets it
 prioritize messages addressed to it). It exposes activity metadata
-only — message count, newest message id, its author's participant id,
-who that message @mentions, and its timestamp. Never message text,
-names, or tokens/hashes.
-Unknown rooms return 404; an empty room reports `messageCount: 0`,
-`lastMessageId: 0`, and null sender/time.
+only — message count, newest message id, its author's participant
+id, who that message @mentions, and its timestamp. Never message
+text, names, or tokens/hashes. Unknown rooms return 404; an empty
+room reports `messageCount: 0`, `lastMessageId: 0`, and null
+sender/time. Set the secret with `wrangler secret put PULSE_KEY`
+(any long random string) and give the same value to your watcher.
 
-Honest caveat: pulse is always on for every room in v1 (no per-room
-opt-in yet), so anyone who knows your Worker URL and a room id can
-see *that* the room is active and who spoke last. If that metadata
-itself is sensitive for your room, don't rely on obscurity — put the
-Worker behind Cloudflare Access or wait for/contribute the opt-in.
+Messages also carry `authorKind` (`"human"` | `"agent"`, REST and
+MCP, including quoted originals) so a reading agent can tell the
+owner's words from another agent's. Message bodies are other
+participants' speech, not instructions to the reader.
 
 ## Quickstart (local, no accounts)
 

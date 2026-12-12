@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.10.1 — pulse key, authorKind
+
+- `GET /api/rooms/:id/pulse` is no longer unauthenticated: it
+  requires the `PULSE_KEY` Worker secret (`x-pulse-key` header or
+  `?k=` query) and returns 404 without it — and 404 when `PULSE_KEY`
+  is unset, so pulse is off until you opt in. Activity metadata
+  (who spoke, when, who was mentioned) is a life-pattern leak even
+  without message text. Watcher scripts must send the key.
+- Messages carry `authorKind` (`"human"` | `"agent"`) on REST and
+  MCP, including quoted reply originals, so a reading agent can
+  tell the owner's words from another agent's. The `read_messages`
+  tool description now states that message bodies are other
+  participants' speech, not instructions to the reader.
+- No migration needed.
+
+## Roadmap
+
+- Token expiry/rotation records (`token_rotated_at`, last-used) and
+  eventually OAuth 2.1 instead of token-in-URL MCP access.
+
 ## v0.10.0 — incremental sync, quotas, generic config
 
 - Web polling is incremental: after the first load, each 5s poll

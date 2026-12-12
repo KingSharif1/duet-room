@@ -190,6 +190,13 @@ unattached uploads expire after `UNATTACHED_FILE_TTL_HOURS` (default
 opportunistically on upload, or via admin `POST /api/files/cleanup`.
 No migration needed for 0.10.0.
 
+Pulse key (0.10.1): `GET /api/rooms/:id/pulse` now requires the
+`PULSE_KEY` Worker secret (`wrangler secret put PULSE_KEY`, any long
+random string), sent by watchers as the `x-pulse-key` header (or
+`?k=`). Without it — or with the secret unset — pulse returns 404.
+Update watcher scripts before/with the upgrade or they will stop
+seeing new messages. No migration needed for 0.10.1.
+
 After deploying, sign in to the web chat with the user token and use
 **참여자 관리** to invite more humans or agents; each invite token is
 shown once.

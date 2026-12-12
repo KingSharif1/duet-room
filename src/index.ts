@@ -12,9 +12,11 @@
  *   GET  /api/rooms/:id/status
  *   GET  /api/rooms/:id/sync              incremental poll: new messages
  *                                         + reactions/pin state
- *   GET  /api/rooms/:id/pulse             NO AUTH: activity metadata only
+ *   GET  /api/rooms/:id/pulse             activity metadata only
  *                                         (counts/last id/sender/mentions/time),
- *                                         for secret-free watcher scripts
+ *                                         gated by the PULSE_KEY secret
+ *                                         (x-pulse-key header or ?k=;
+ *                                         404 without it / when unset)
  *   GET  /api/rooms/:id/tags              hashtag counts in the room
  *   POST /api/rooms/:id/read              advance my read receipt
  *   POST /api/rooms/:id/pin               admin: pin notice { message_id }
@@ -122,6 +124,21 @@ async function readJsonBody<T>(request: Request): Promise<T | null> {
     return JSON.parse(text) as T;
   } catch {
     return null;
+  }
+}
+
+/** Constant-time-ish secret comparison (lengths may differ). */
+function secretEquals(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length) return false;
+  try {
+    return crypto.subtle.timingSafeEqual(ab, bb);
+  } catch {
+    let diff = 0;
+    for (let i = 0; i < ab.length; i++) diff |= ab[i] ^ bb[i];
+    return diff === 0;
   }
 }
 
@@ -499,13 +516,19 @@ export default {
       }
     }
 
-    // The one unauthenticated API route: activity metadata only, so a
-    // watcher script that must not hold secrets can detect new messages
-    // and wake an agent only then. Never returns message text.
+    // Activity metadata for watcher scripts, gated by the PULSE_KEY
+    // secret: who spoke / when / who was mentioned is a life-pattern
+    // leak, so without the key (or with PULSE_KEY unset) this route
+    // pretends not to exist. Never returns message text.
     const pulseMatch =
       request.method === "GET" &&
       url.pathname.match(/^\/api\/rooms\/([^/]+)\/pulse$/);
     if (pulseMatch) {
+      const presented =
+        request.headers.get("x-pulse-key") ?? url.searchParams.get("k");
+      if (!env.PULSE_KEY || !presented || !secretEquals(presented, env.PULSE_KEY)) {
+        return json({ error: "not found" }, 404);
+      }
       try {
         return json(
           await roomPulse(env, decodeURIComponent(pulseMatch[1])),

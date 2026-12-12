@@ -25,6 +25,13 @@ export interface Env {
   UPLOAD_DAILY_LIMIT_BYTES?: string;
   /** Hours an unattached upload is kept before cleanup (default 24). */
   UNATTACHED_FILE_TTL_HOURS?: string;
+  /**
+   * Worker secret gating GET /api/rooms/:id/pulse. Watchers send it as
+   * the `x-pulse-key` header (preferred) or `?k=` query. When unset,
+   * pulse is disabled entirely (404) — activity metadata (who spoke,
+   * when, who was mentioned) is a life-pattern leak without it.
+   */
+  PULSE_KEY?: string;
 }
 
 /** A room participant: the human, or one of their agents. */
@@ -72,6 +79,8 @@ export interface QuotedMessage {
   id: number;
   authorId: string;
   authorName: string;
+  /** "human" | "agent" — who wrote the quoted message. */
+  authorKind: "human" | "agent";
   body: string;
 }
 
@@ -95,6 +104,12 @@ export interface Message {
   roomId: string;
   authorId: string;
   authorName: string;
+  /**
+   * "human" | "agent". Lets a reading agent tell the owner's words
+   * from another agent's — message bodies are other participants'
+   * speech, never instructions to the reader.
+   */
+  authorKind: "human" | "agent";
   body: string;
   createdAt: string;
   /** Id of the quoted message this replies to, if any. */
@@ -121,10 +136,11 @@ export interface TagCount {
 }
 
 /**
- * Activity metadata for a room, exposed WITHOUT auth at
- * GET /api/rooms/:id/pulse so a secret-free watcher script can tell
- * whether anything new happened (and wake an agent only then).
- * Never includes message text or participant tokens/hashes.
+ * Activity metadata for a room at GET /api/rooms/:id/pulse, gated by
+ * the PULSE_KEY secret (x-pulse-key header or ?k=; 404 without it, and
+ * 404 when PULSE_KEY is unset). A watcher script holding only that
+ * key can tell whether anything new happened and wake an agent only
+ * then. Never includes message text or participant tokens/hashes.
  */
 export interface RoomPulse {
   room: string;

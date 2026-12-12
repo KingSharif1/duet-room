@@ -140,6 +140,7 @@ const server = spawn(
     "--var", `TELEGRAM_CHAT_ID:${TELEGRAM_CHAT_ID}`,
     "--var", `TELEGRAM_API_BASE:${telegramBase}`,
     "--var", "UPLOAD_DAILY_LIMIT_COUNT:12",
+    "--var", "PULSE_KEY:e2e-pulse-key",
   ],
   { stdio: ["ignore", "pipe", "pipe"], env: wranglerEnv, detached: true },
 );
@@ -162,7 +163,7 @@ try {
   check("web chat UI is served at /",
     home.status === 200 &&
       (home.headers.get("cache-control") ?? "").includes("no-store") &&
-      homeHtml.includes("v0.10.0") &&
+      homeHtml.includes("v0.10.1") &&
       homeHtml.includes("js-error-banner") &&
       homeHtml.includes("unhandledrejection") &&
       homeHtml.includes("오류: ") &&
@@ -257,7 +258,7 @@ try {
     (home.headers.get("content-security-policy") ?? "").includes("frame-ancestors 'none'") &&
       home.headers.get("x-frame-options") === "DENY");
   const health = await fetch(`${BASE}/health`).then((r) => r.json());
-  check("health reports version 0.10.0", health.ok === true && health.version === "0.10.0");
+  check("health reports version 0.10.1", health.ok === true && health.version === "0.10.1");
 
   console.log("\n--- conversation transcript ---");
 
@@ -771,8 +772,9 @@ try {
       JSON.stringify(mentionMsg1.data.sent.mentions) ===
         JSON.stringify(["duet", "muse"]));
 
-  const pulseMention = await fetch(`${BASE}/api/rooms/lobby/pulse`)
-    .then((r) => r.json());
+  const pulseMention = await fetch(`${BASE}/api/rooms/lobby/pulse`, {
+    headers: { "x-pulse-key": "e2e-pulse-key" },
+  }).then((r) => r.json());
   check("pulse lastMentions lists mentioned ids, no text",
     JSON.stringify(pulseMention.lastMentions) ===
       JSON.stringify(["duet", "muse"]) &&
@@ -819,6 +821,10 @@ try {
   );
   check("REST read returns stored mentions",
     JSON.stringify(mentionSeen.mentions) === JSON.stringify(["duet", "muse"]));
+  check("messages carry authorKind (human vs agent)",
+    mentionMsg1.data.sent.authorKind === "human" &&
+      mentionMsg2.data.sent.authorKind === "agent" &&
+      mentionSeen.authorKind === "human");
 
   const inviteAlias = await rest(TOKENS.user, "/api/participants", {
     method: "POST",
@@ -977,12 +983,19 @@ try {
     globalThis.fetch = realFetch;
   }
 
-  // 9. Pulse: unauthenticated activity metadata for watcher scripts.
+  // 9. Pulse: key-gated activity metadata for watcher scripts (v0.10.1).
   console.log("\n--- pulse ---");
-  const pulseRes = await fetch(`${BASE}/api/rooms/lobby/pulse`);
+  const pulseNoKey = await fetch(`${BASE}/api/rooms/lobby/pulse`);
+  check("pulse without key is 404 (route pretends not to exist)",
+    pulseNoKey.status === 404);
+  const pulseWrongKey = await fetch(`${BASE}/api/rooms/lobby/pulse?k=nope`);
+  check("pulse with wrong key is 404", pulseWrongKey.status === 404);
+  const pulseRes = await fetch(`${BASE}/api/rooms/lobby/pulse`, {
+    headers: { "x-pulse-key": "e2e-pulse-key" },
+  });
   const pulseRaw = await pulseRes.text();
   const pulse = JSON.parse(pulseRaw);
-  check("pulse needs no auth and returns metadata shape",
+  check("pulse with key returns metadata shape",
     pulseRes.status === 200 &&
       (pulseRes.headers.get("cache-control") ?? "").includes("no-store") &&
       pulse.room === "lobby" &&
@@ -993,14 +1006,16 @@ try {
       typeof pulse.updatedAt === "string" && pulse.updatedAt.endsWith("Z"));
   check("pulse never leaks message text",
     !pulseRaw.includes(MARK) && !pulseRaw.includes("회의"));
-  const pulseUnknown = await fetch(`${BASE}/api/rooms/nope/pulse`);
+  const pulseUnknown = await fetch(`${BASE}/api/rooms/nope/pulse`, {
+    headers: { "x-pulse-key": "e2e-pulse-key" },
+  });
   check("pulse unknown room is 404", pulseUnknown.status === 404);
 
   const pulsePost = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
     method: "POST",
     body: JSON.stringify({ text: `펄스 확인용 (${MARK})` }),
   });
-  const pulseAfter = await fetch(`${BASE}/api/rooms/lobby/pulse`)
+  const pulseAfter = await fetch(`${BASE}/api/rooms/lobby/pulse?k=e2e-pulse-key`)
     .then((r) => r.json());
   check("pulse advances after posting (count, last id, sender)",
     pulsePost.status === 201 &&

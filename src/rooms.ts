@@ -51,13 +51,15 @@ interface MessageRow {
   room_id: string;
   author_id: string;
   author_name: string;
+  author_kind: "human" | "agent";
   body: string;
   reply_to: number | null;
   created_at: string;
 }
 
 const MESSAGE_COLUMNS = `msg.id, msg.room_id, msg.author_id,
-  p.display_name AS author_name, msg.body, msg.reply_to, msg.created_at`;
+  p.display_name AS author_name, p.kind AS author_kind,
+  msg.body, msg.reply_to, msg.created_at`;
 
 /**
  * Hashtags in a message body, e.g. "#회의 #todo" -> ["회의", "todo"].
@@ -187,16 +189,21 @@ async function enrichMessages(
         ...new Set(rows.map((r) => r.reply_to).filter((v): v is number => v !== null)),
       ];
       if (!quoteIds.length) return { results: [] as Array<{
-        id: number; author_id: string; author_name: string; body: string;
+        id: number; author_id: string; author_name: string;
+        author_kind: "human" | "agent"; body: string;
       }> };
       return env.DB.prepare(
-        `SELECT msg.id, msg.author_id, p.display_name AS author_name, msg.body
+        `SELECT msg.id, msg.author_id, p.display_name AS author_name,
+                p.kind AS author_kind, msg.body
            FROM messages msg
            JOIN participants p ON p.id = msg.author_id
           WHERE msg.id IN (${quoteIds.map(() => "?").join(",")})`,
       )
         .bind(...quoteIds)
-        .all<{ id: number; author_id: string; author_name: string; body: string }>();
+        .all<{
+          id: number; author_id: string; author_name: string;
+          author_kind: "human" | "agent"; body: string;
+        }>();
     })(),
     env.DB.prepare(
       `SELECT message_id, participant_id FROM message_mentions
@@ -253,7 +260,10 @@ async function enrichMessages(
   const quotes = new Map<number, QuotedMessage>(
     quoteRows.results.map((q) => [
       q.id,
-      { id: q.id, authorId: q.author_id, authorName: q.author_name, body: q.body },
+      {
+        id: q.id, authorId: q.author_id, authorName: q.author_name,
+        authorKind: q.author_kind, body: q.body,
+      },
     ]),
   );
 
@@ -262,6 +272,7 @@ async function enrichMessages(
     roomId: r.room_id,
     authorId: r.author_id,
     authorName: r.author_name,
+    authorKind: r.author_kind,
     body: r.body,
     createdAt: r.created_at,
     replyTo: r.reply_to,
@@ -733,10 +744,11 @@ export async function roomStatus(
 }
 
 /**
- * Unauthenticated activity metadata for one room (see RoomPulse).
+ * Activity metadata for one room (see RoomPulse), served only to a
+ * caller holding the PULSE_KEY secret (checked in src/index.ts).
  * Deliberately metadata-only: counts, the newest message id, its
- * author's participant id, who it @mentions, and its timestamp. A watcher holding no
- * secrets polls this and wakes an agent only when lastMessageId
+ * author's participant id, who it @mentions, and its timestamp. A
+ * watcher polls this and wakes an agent only when lastMessageId
  * advances past the value it last saw. 404 for an unknown room.
  */
 export async function roomPulse(

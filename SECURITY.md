@@ -16,10 +16,11 @@ week.
 - The web chat keeps the token in `localStorage`. Rendering is
   `textContent`-based and the page sends a strict CSP with
   `frame-ancestors 'none'`.
-- `GET /api/rooms/:id/pulse` is intentionally unauthenticated and
-  returns activity metadata only (counts, last sender id, mentions,
-  timestamps) — never message text. Do not put secrets in room or
-  participant ids if you expose a room publicly.
+- `GET /api/rooms/:id/pulse` returns activity metadata only (counts,
+  last sender id, mentions, timestamps) — never message text — and
+  since v0.10.1 requires the `PULSE_KEY` secret (`x-pulse-key`
+  header or `?k=`); without it, or with `PULSE_KEY` unset, it 404s.
+  Treat the pulse key like a read-only activity credential.
 - Telegram approval buttons are verified with a webhook secret
   derived from the bot token, the configured chat id, and a
   pending-only state transition.
