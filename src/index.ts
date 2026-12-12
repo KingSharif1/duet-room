@@ -25,8 +25,8 @@
  *    and attachment_ids from the upload route)
  *   POST /api/approvals                   agent/admin: approval request
  *                                         -> Telegram [승인][재검토][거절]
- *   GET  /api/approvals?status=pending    list approvals
- *   GET  /api/approvals/:id               one approval
+ *   GET  /api/approvals?status=pending    list (requester or admin)
+ *   GET  /api/approvals/:id               one (requester or admin)
  *   POST /api/telegram/setup-webhook      admin: register webhook
  *   POST /telegram/webhook                Telegram button callbacks
  *                                         (secret-header verified)
@@ -87,6 +87,37 @@ function json(body: unknown, status = 200): Response {
       "cache-control": "no-store",
     },
   });
+}
+
+/** JSON request-body cap for REST routes (file upload has its own 10MB). */
+const MAX_JSON_BODY_BYTES = 64 * 1024;
+
+/**
+ * Parse a JSON body with a size cap. Returns null on invalid JSON (the
+ * route then reports its expected shape); throws RoomError 413 when the
+ * body is over the cap, checked via Content-Length first and again on
+ * the actual bytes (chunked bodies may not declare a length).
+ */
+async function readJsonBody<T>(request: Request): Promise<T | null> {
+  const declared = Number(request.headers.get("content-length") ?? 0);
+  if (declared > MAX_JSON_BODY_BYTES) {
+    throw new RoomError(
+      `Request body exceeds ${MAX_JSON_BODY_BYTES} bytes.`,
+      413,
+    );
+  }
+  const text = await request.text().catch(() => "");
+  if (new TextEncoder().encode(text).length > MAX_JSON_BODY_BYTES) {
+    throw new RoomError(
+      `Request body exceeds ${MAX_JSON_BODY_BYTES} bytes.`,
+      413,
+    );
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
 }
 
 function unauthorized(): Response {
@@ -160,7 +191,7 @@ async function handleApi(
 
   if (parts.length === 2 && parts[1] === "approvals") {
     if (request.method === "POST") {
-      const payload = (await request.json().catch(() => null)) as {
+      const payload = (await readJsonBody(request)) as {
         kind?: unknown;
         title?: unknown;
         body?: unknown;
@@ -178,6 +209,7 @@ async function handleApi(
       return json({
         approvals: await listApprovals(
           env,
+          participant,
           url.searchParams.get("status") ?? undefined,
         ),
       });
@@ -189,7 +221,7 @@ async function handleApi(
     parts[1] === "approvals" &&
     request.method === "GET"
   ) {
-    const approval = await getApproval(env, decodeURIComponent(parts[2]));
+    const approval = await getApproval(env, decodeURIComponent(parts[2]), participant);
     if (!approval) {
       return json({ error: "No such approval." }, 404);
     }
@@ -212,7 +244,7 @@ async function handleApi(
       return json({ participants: await listParticipants(env) });
     }
     if (request.method === "POST") {
-      const payload = (await request.json().catch(() => null)) as {
+      const payload = (await readJsonBody(request)) as {
         id?: unknown;
         display_name?: unknown;
         kind?: unknown;
@@ -239,7 +271,7 @@ async function handleApi(
     parts[1] === "participants" &&
     request.method === "PATCH"
   ) {
-    const payload = (await request.json().catch(() => null)) as {
+    const payload = (await readJsonBody(request)) as {
       display_name?: unknown;
       displayName?: unknown;
       aliases?: unknown;
@@ -294,7 +326,7 @@ async function handleApi(
       );
     }
     if (action === "messages" && request.method === "POST") {
-      const payload = (await request.json().catch(() => null)) as {
+      const payload = (await readJsonBody(request)) as {
         text?: unknown;
         reply_to?: unknown;
         replyTo?: unknown;
@@ -342,7 +374,7 @@ async function handleApi(
       return json({ tags: await listTags(env, participant, roomId) });
     }
     if (action === "read" && request.method === "POST") {
-      const payload = (await request.json().catch(() => null)) as {
+      const payload = (await readJsonBody(request)) as {
         message_id?: unknown;
         messageId?: unknown;
       } | null;
@@ -353,7 +385,7 @@ async function handleApi(
       return json(await markRead(env, participant, roomId, messageId));
     }
     if (action === "pin" && request.method === "POST") {
-      const payload = (await request.json().catch(() => null)) as {
+      const payload = (await readJsonBody(request)) as {
         message_id?: unknown;
         messageId?: unknown;
       } | null;
@@ -381,7 +413,7 @@ async function handleApi(
       throw new RoomError("Message id must be a positive integer.");
     }
     if (request.method === "POST") {
-      const payload = (await request.json().catch(() => null)) as {
+      const payload = (await readJsonBody(request)) as {
         emoji?: unknown;
       } | null;
       if (typeof payload?.emoji !== "string") {

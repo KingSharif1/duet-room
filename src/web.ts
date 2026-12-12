@@ -2420,9 +2420,11 @@ export function chatPageResponse(request: Request): Response {
       expires: "0",
       "content-security-policy":
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
-        "connect-src 'self'; img-src data: blob:; base-uri 'none'; form-action 'none'",
+        "connect-src 'self'; img-src data: blob:; base-uri 'none'; form-action 'none'; " +
+        "frame-ancestors 'none'",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
     },
   });
 }

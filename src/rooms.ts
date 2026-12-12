@@ -506,13 +506,26 @@ export async function sendMessage(
   if (!row) throw new RoomError("Failed to store message.", 500);
 
   if (attachIds.length) {
-    await env.DB.prepare(
+    // Claim atomically: the pre-check above can race a concurrent send
+    // with the same attachment_ids, so verify every row actually moved.
+    // On a lost race, remove the just-inserted message instead of
+    // leaving an attachment-less copy behind.
+    const claimed = await env.DB.prepare(
       `UPDATE attachments SET message_id = ?
         WHERE id IN (${attachIds.map(() => "?").join(",")})
           AND message_id IS NULL`,
     )
       .bind(row.id, ...attachIds)
       .run();
+    if (claimed.meta.changes !== attachIds.length) {
+      await env.DB.prepare(`DELETE FROM messages WHERE id = ?`)
+        .bind(row.id)
+        .run();
+      throw new RoomError(
+        "첨부 파일이 이미 다른 메시지에 사용됐어요. 다시 시도해 주세요.",
+        409,
+      );
+    }
   }
 
   // @mentions resolve against current room members (id, display name,

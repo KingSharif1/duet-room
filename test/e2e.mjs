@@ -161,7 +161,7 @@ try {
   check("web chat UI is served at /",
     home.status === 200 &&
       (home.headers.get("cache-control") ?? "").includes("no-store") &&
-      homeHtml.includes("v0.9.0") &&
+      homeHtml.includes("v0.9.1") &&
       homeHtml.includes("js-error-banner") &&
       homeHtml.includes("unhandledrejection") &&
       homeHtml.includes("오류: ") &&
@@ -247,8 +247,11 @@ try {
   });
   check("API JSON is no-store (mobile WebKit must not cache polls)",
     (apiRes.headers.get("cache-control") ?? "").includes("no-store"));
+  check("chat page forbids framing (clickjacking defense)",
+    (home.headers.get("content-security-policy") ?? "").includes("frame-ancestors 'none'") &&
+      home.headers.get("x-frame-options") === "DENY");
   const health = await fetch(`${BASE}/health`).then((r) => r.json());
-  check("health reports version 0.9.0", health.ok === true && health.version === "0.9.0");
+  check("health reports version 0.9.1", health.ok === true && health.version === "0.9.1");
 
   console.log("\n--- conversation transcript ---");
 
@@ -1050,6 +1053,23 @@ try {
   });
   check("already-sent attachment cannot be reused (400)", reuse.status === 400);
 
+  // Concurrent sends claiming the same upload: exactly one wins, the
+  // loser fails (400 pre-check or 409 claim race) and leaves no
+  // attachment-less duplicate message behind.
+  const upRace = await upload(TOKENS.user, "lobby", "race.png", pngBytes, "image/png");
+  const raceSend = () => rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({
+      text: `race ${MARK}`, attachment_ids: [upRace.data.file.id],
+    }),
+  });
+  const raceResults = await Promise.all([raceSend(), raceSend()]);
+  const raceWins = raceResults.filter((r) => r.status === 201);
+  const raceLosses = raceResults.filter((r) => r.status === 400 || r.status === 409);
+  check("concurrent attachment claim: exactly one send wins",
+    raceWins.length === 1 && raceLosses.length === 1 &&
+      raceWins[0].data.sent.attachments.length === 1);
+
   // Empty text with an attachment, via MCP (duet uploads its own file).
   const upTxt = await upload(TOKENS.duet, "lobby", "메모.txt",
     new TextEncoder().encode("척척이 메모"), "text/plain");
@@ -1240,6 +1260,34 @@ try {
     TOKENS.muse, "/api/approvals/00000000-0000-0000-0000-000000000000",
   );
   check("unknown approval id is 404", missingApproval.status === 404);
+
+  // Approval reads are requester-or-admin only (v0.9.1): another agent
+  // must not read muse's approval body/payload, nor see it in lists.
+  const otherRead = await rest(TOKENS.duet, `/api/approvals/${approvalId}`);
+  check("another participant cannot read the approval (403)",
+    otherRead.status === 403);
+  const otherList = await rest(TOKENS.duet, "/api/approvals");
+  check("another participant's list excludes it",
+    otherList.status === 200 &&
+      !otherList.data.approvals.some((a) => a.id === approvalId));
+  const adminRead = await rest(TOKENS.user, `/api/approvals/${approvalId}`);
+  check("admin can read any approval", adminRead.status === 200);
+  const adminList = await rest(TOKENS.user, "/api/approvals");
+  check("admin list includes all approvals",
+    adminList.data.approvals.some((a) => a.id === approvalId));
+  const hugePayload = await rest(TOKENS.muse, "/api/approvals", {
+    method: "POST",
+    body: JSON.stringify({
+      title: "big", body: "big", payload: { blob: "x".repeat(40_000) },
+    }),
+  });
+  check("oversized approval payload rejected (413)",
+    hugePayload.status === 413);
+  const hugeBody = await rest(TOKENS.muse, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: "x".repeat(70_000) }),
+  });
+  check("oversized REST JSON body rejected (413)", hugeBody.status === 413);
 
   const forbiddenSetup = await rest(TOKENS.duet, "/api/telegram/setup-webhook", {
     method: "POST", body: "{}",

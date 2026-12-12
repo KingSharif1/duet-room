@@ -6,8 +6,8 @@
  *   POST /api/approvals            agent/admin auth; creates a pending
  *                                  approval and sends the Telegram
  *                                  message with inline buttons
- *   GET  /api/approvals?status=..  list (auth)
- *   GET  /api/approvals/:id        one approval (auth)
+ *   GET  /api/approvals?status=..  list (requester or admin)
+ *   GET  /api/approvals/:id        one approval (requester or admin)
  *   POST /telegram/webhook         Telegram callback_query receiver;
  *                                  verified with the webhook secret
  *   POST /api/telegram/setup-webhook
@@ -56,6 +56,9 @@ interface ApprovalRow {
   created_at: string;
   decided_at: string | null;
 }
+
+/** Serialized payload cap; drafts belong in body, not megabytes of JSON. */
+export const MAX_PAYLOAD_BYTES = 32 * 1024;
 
 const DECISIONS: Record<string, { status: ApprovalStatus; label: string }> = {
   approve: { status: "approved", label: "✅ 승인됨" },
@@ -161,6 +164,13 @@ export async function createApproval(
     typeof input.kind === "string" && input.kind.trim()
       ? input.kind.trim().slice(0, 64)
       : "general";
+  const payloadJson = JSON.stringify(input.payload ?? null);
+  if (new TextEncoder().encode(payloadJson).length > MAX_PAYLOAD_BYTES) {
+    throw new RoomError(
+      `Approval payload exceeds ${MAX_PAYLOAD_BYTES} bytes.`,
+      413,
+    );
+  }
   const id = crypto.randomUUID();
   await env.DB.prepare(
     `INSERT INTO approvals (id, kind, title, body, payload, status, requested_by)
@@ -171,7 +181,7 @@ export async function createApproval(
       kind,
       title.slice(0, 200),
       body.slice(0, 8000),
-      JSON.stringify(input.payload ?? null),
+      payloadJson,
       participant.id,
     )
     .run();
@@ -207,32 +217,47 @@ export async function createApproval(
   return { approval: approval!, telegramSent };
 }
 
+/**
+ * Read one approval. With a viewer, only the requester or an admin may
+ * read it — payloads hold work product (drafts, ids), so an invited
+ * participant must not browse other agents' requests. Internal callers
+ * (createApproval) omit the viewer.
+ */
 export async function getApproval(
   env: Env,
   id: string,
+  viewer?: Participant,
 ): Promise<Approval | null> {
   const row = await env.DB.prepare(`SELECT * FROM approvals WHERE id = ?`)
     .bind(id)
     .first<ApprovalRow>();
-  return row ? toApproval(row) : null;
+  if (!row) return null;
+  if (viewer && !viewer.isAdmin && row.requested_by !== viewer.id) {
+    throw new RoomError("다른 참여자의 승인 요청은 볼 수 없어요.", 403);
+  }
+  return toApproval(row);
 }
 
+/** List approvals visible to the viewer: own requests, or all for admin. */
 export async function listApprovals(
   env: Env,
+  viewer: Participant,
   status?: string,
 ): Promise<Approval[]> {
   const valid: ApprovalStatus[] = ["pending", "approved", "rejected", "review"];
   const filter = valid.includes(status as ApprovalStatus) ? status : null;
-  const { results } = filter
-    ? await env.DB.prepare(
-        `SELECT * FROM approvals WHERE status = ?
-          ORDER BY created_at DESC LIMIT 100`,
-      )
-        .bind(filter)
-        .all<ApprovalRow>()
-    : await env.DB.prepare(
-        `SELECT * FROM approvals ORDER BY created_at DESC LIMIT 100`,
-      ).all<ApprovalRow>();
+  const scope = viewer.isAdmin ? "" : "requested_by = ?";
+  const where = [scope, filter ? "status = ?" : ""].filter(Boolean).join(" AND ");
+  const binds = [
+    ...(viewer.isAdmin ? [] : [viewer.id]),
+    ...(filter ? [filter] : []),
+  ];
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM approvals${where ? ` WHERE ${where}` : ""}
+      ORDER BY created_at DESC LIMIT 100`,
+  )
+    .bind(...binds)
+    .all<ApprovalRow>();
   return results.map(toApproval);
 }
 
@@ -268,6 +293,19 @@ export async function setupTelegramWebhook(
   return { ok: true, webhookUrl };
 }
 
+/** Constant-time string compare (Workers crypto.subtle extension). */
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const aBytes = enc.encode(a);
+  const bBytes = enc.encode(b);
+  if (aBytes.length !== bBytes.length) return false;
+  return (
+    crypto.subtle as SubtleCrypto & {
+      timingSafeEqual(x: ArrayBufferView, y: ArrayBufferView): boolean;
+    }
+  ).timingSafeEqual(aBytes, bBytes);
+}
+
 interface TelegramUpdate {
   callback_query?: {
     id: string;
@@ -294,16 +332,26 @@ export async function handleTelegramWebhook(
 ): Promise<Response> {
   const secret = await webhookSecret(env);
   const given = request.headers.get("x-telegram-bot-api-secret-token");
-  if (!secret || !given || given !== secret) {
+  if (!secret || !given || !timingSafeEqual(given, secret)) {
     return new Response(JSON.stringify({ error: "bad webhook secret" }), {
       status: 401,
       headers: { "content-type": "application/json" },
     });
   }
 
-  const update = (await request.json().catch(() => null)) as
-    | TelegramUpdate
-    | null;
+  const raw = await request.text().catch(() => "");
+  if (new TextEncoder().encode(raw).length > 64 * 1024) {
+    return new Response(JSON.stringify({ error: "update too large" }), {
+      status: 413,
+      headers: { "content-type": "application/json" },
+    });
+  }
+  let update: TelegramUpdate | null = null;
+  try {
+    update = JSON.parse(raw) as TelegramUpdate;
+  } catch {
+    update = null;
+  }
   const callback = update?.callback_query;
   const ok = () =>
     new Response(JSON.stringify({ ok: true }), {
