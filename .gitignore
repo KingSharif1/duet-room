@@ -1,0 +1,7 @@
+node_modules/
+.wrangler/
+.dev.vars
+seed.sql
+tokens.txt
+*.log
+tokens.local.txt

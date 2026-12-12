@@ -1,0 +1,135 @@
+/**
+ * Shared types for duet-room.
+ */
+
+/** Cloudflare Worker bindings (see wrangler.jsonc). */
+export interface Env {
+  DB: D1Database;
+  /** Workers KV namespace holding attachment bytes (binding FILES). */
+  FILES?: KVNamespace;
+  /** Worker secret: Telegram bot token for @척척이 mention alerts. */
+  TELEGRAM_BOT_TOKEN?: string;
+  /** Worker secret: Telegram chat id that receives mention alerts. */
+  TELEGRAM_CHAT_ID?: string;
+  /** Optional Bot API origin override (self-hosted server / tests). */
+  TELEGRAM_API_BASE?: string;
+}
+
+/** A room participant: the human, or one of their agents. */
+export interface Participant {
+  id: string;
+  displayName: string;
+  kind: "human" | "agent";
+  /** Admins can invite/remove participants and pin notices. */
+  isAdmin: boolean;
+  /** Extra names this participant can be @mentioned by, e.g. ["척척이", "듀엣"]. */
+  aliases: string[];
+  /** Canonical text after "@" for this participant, e.g. "척척이". */
+  mentionName: string;
+}
+
+export interface Room {
+  id: string;
+  name: string;
+  createdAt: string;
+  /** Pinned notice (공지) message id, if any. */
+  pinnedMessageId: number | null;
+}
+
+/** Reactions on one message, grouped by emoji. */
+export interface ReactionSummary {
+  emoji: string;
+  count: number;
+  participantIds: string[];
+  participantNames: string[];
+}
+
+/** The quoted original of a reply, trimmed for display. */
+export interface QuotedMessage {
+  id: number;
+  authorId: string;
+  authorName: string;
+  body: string;
+}
+
+/** One file attached to a message (bytes live in KV; see src/files.ts). */
+export interface Attachment {
+  id: string;
+  name: string;
+  contentType: string;
+  size: number;
+  /**
+   * Path to fetch the bytes: GET with the caller's bearer token.
+   * Auth is required and the caller must be a member of the file's
+   * room; the URL itself carries no secret.
+   */
+  url: string;
+}
+
+export interface Message {
+  /** Monotonic id; also the read cursor. */
+  id: number;
+  roomId: string;
+  authorId: string;
+  authorName: string;
+  body: string;
+  createdAt: string;
+  /** Id of the quoted message this replies to, if any. */
+  replyTo: number | null;
+  replyToMessage: QuotedMessage | null;
+  reactions: ReactionSummary[];
+  /**
+   * How many other room members have not read up to this message yet
+   * (KakaoTalk-style unread count, shown on your own messages).
+   */
+  unreadCount: number;
+  /** True when this message is the room's pinned notice. */
+  pinned: boolean;
+  /** Participant ids @mentioned in this message, in order of appearance. */
+  mentions: string[];
+  /** Files attached to this message (possibly the whole message). */
+  attachments: Attachment[];
+}
+
+export interface TagCount {
+  tag: string;
+  count: number;
+  lastMessageId: number;
+}
+
+/**
+ * Activity metadata for a room, exposed WITHOUT auth at
+ * GET /api/rooms/:id/pulse so a secret-free watcher script can tell
+ * whether anything new happened (and wake an agent only then).
+ * Never includes message text or participant tokens/hashes.
+ */
+export interface RoomPulse {
+  room: string;
+  messageCount: number;
+  /** Id of the newest message; 0 when the room is empty. */
+  lastMessageId: number;
+  /** Participant id of the newest message's author; null when empty. */
+  lastSenderId: string | null;
+  /** ISO timestamp of the newest message; null when empty. */
+  updatedAt: string | null;
+  /**
+   * Participant ids @mentioned by the newest message (ids only, never
+   * text), so watchers can prioritize messages addressed to them.
+   */
+  lastMentions: string[];
+}
+
+export interface RoomStatus {
+  room: Room;
+  participants: Array<
+    Omit<Participant, "isAdmin"> & {
+      lastMessageAt: string | null;
+      lastReadMessageId: number;
+    }
+  >;
+  messageCount: number;
+  lastActivityAt: string | null;
+  pinnedMessage: Message | null;
+  /** Unread messages mentioning the caller (after their read receipt). */
+  mentionsForMe: number;
+}

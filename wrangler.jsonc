@@ -1,0 +1,33 @@
+{
+  // duet-room Worker configuration.
+  // Before deploying, create the D1 database and paste its id below:
+  //   npx wrangler d1 create duet-room
+  // See DEPLOY.md for the full walkthrough.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "duet-room",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    // Telegram chat id for mention alerts (optional; remove the vars
+    // block if unused). The bot token must be a Worker secret
+    // (TELEGRAM_BOT_TOKEN), never committed.
+    "TELEGRAM_CHAT_ID": "<your-telegram-chat-id>"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "duet-room",
+      "database_id": "<your-d1-database-id>"
+    }
+  ],
+  // Attachment bytes (v0.7). Namespace created 2026-12-12.
+  "kv_namespaces": [
+    {
+      "binding": "FILES",
+      "id": "<your-kv-namespace-id>",
+      "preview_id": "<your-kv-preview-id>"
+    }
+  ],
+  "observability": { "enabled": true }
+}

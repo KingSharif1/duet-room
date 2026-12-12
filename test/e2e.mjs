@@ -1,0 +1,989 @@
+#!/usr/bin/env node
+/**
+ * End-to-end test: three participants, one room, two doors.
+ *
+ *   user  -> REST API            (the human, via plain HTTP)
+ *   duet  -> MCP tools           (Claude Duet's door: streamable HTTP MCP)
+ *   muse  -> client/muse-room.mjs (Muse's door: the CLI in this repo)
+ *
+ * The test is self-contained: it creates a throwaway local D1 database,
+ * applies schema.sql, seeds the fixed dev tokens, boots `wrangler dev`,
+ * runs the conversation, and shuts everything down.
+ *
+ * Run:  npm run test:e2e
+ */
+
+import { spawn, execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+const PORT = 8700 + Math.floor(Math.random() * 200);
+const BASE = `http://localhost:${PORT}`;
+const TOKENS = {
+  user: "dev-token-user-do-not-use-in-prod",
+  duet: "dev-token-duet-do-not-use-in-prod",
+  muse: "dev-token-muse-do-not-use-in-prod",
+};
+const MARK = `e2e-${Date.now()}`; // unique per run, so reruns never confuse reads
+
+let failures = 0;
+function check(label, condition) {
+  console.log(`${condition ? "  ok " : "FAIL "} ${label}`);
+  if (!condition) failures++;
+}
+
+async function rest(token, path, options = {}) {
+  const res = await fetch(`${BASE}${path}`, {
+    ...options,
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+  });
+  return { status: res.status, data: await res.json().catch(() => ({})) };
+}
+
+function museCli(args) {
+  return execFileSync("node", ["client/muse-room.mjs", ...args], {
+    encoding: "utf8",
+    env: { ...process.env, DUET_ROOM_URL: BASE, DUET_ROOM_TOKEN: TOKENS.muse },
+  });
+}
+
+async function waitForHealth(deadlineMs = 60_000) {
+  const start = Date.now();
+  while (Date.now() - start < deadlineMs) {
+    try {
+      const res = await fetch(`${BASE}/health`);
+      if (res.ok) return;
+    } catch {
+      /* not up yet */
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error("wrangler dev did not come up in time");
+}
+
+// --- setup: throwaway local D1 + schema + fixed-token seed -----------------
+const stateDir = mkdtempSync(join(tmpdir(), "duet-room-e2e-"));
+// Wrangler child processes: non-interactive, no metrics, and no proxy env
+// (some sandboxed environments route wrangler's local calls through a proxy
+// that makes even --local commands hang).
+const wranglerEnv = { ...process.env, CI: "true", WRANGLER_SEND_METRICS: "false" };
+for (const k of Object.keys(wranglerEnv)) {
+  if (/proxy/i.test(k)) delete wranglerEnv[k];
+}
+const wrangler = (args) =>
+  execFileSync("npx", ["wrangler", ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    env: wranglerEnv,
+  });
+
+console.log("Setting up local D1 (schema + seed)...");
+wrangler([
+  "d1", "execute", "duet-room", "--local",
+  `--persist-to=${stateDir}`, "--file=schema.sql",
+]);
+const seedSql = execFileSync("node", ["scripts/seed.mjs", "--fixed"], {
+  encoding: "utf8",
+  stdio: ["ignore", "pipe", "ignore"], // tokens go to stderr; not needed here
+});
+const seedFile = join(stateDir, "seed.sql");
+writeFileSync(seedFile, seedSql);
+wrangler([
+  "d1", "execute", "duet-room", "--local",
+  `--persist-to=${stateDir}`, `--file=${seedFile}`,
+]);
+// A second room only the user belongs to, for attachment ACL checks.
+const secretSql = join(stateDir, "secret-room.sql");
+writeFileSync(secretSql, [
+  "INSERT INTO rooms (id, name) VALUES ('secret', 'Secret');",
+  "INSERT INTO room_members (room_id, participant_id) VALUES ('secret', 'user');",
+].join("\n"));
+wrangler([
+  "d1", "execute", "duet-room", "--local",
+  `--persist-to=${stateDir}`, `--file=${secretSql}`,
+]);
+
+// Mock Telegram Bot API: records sendMessage calls so the mention
+// notification can be verified without a real bot. The Worker is
+// pointed at it via TELEGRAM_API_BASE (default: api.telegram.org).
+const telegramCalls = [];
+const telegramMock = createServer((req, res) => {
+  let raw = "";
+  req.on("data", (d) => (raw += d));
+  req.on("end", () => {
+    telegramCalls.push({
+      method: req.method,
+      url: req.url,
+      body: JSON.parse(raw || "{}"),
+    });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true, result: {} }));
+  });
+});
+await new Promise((resolve) => telegramMock.listen(0, "127.0.0.1", resolve));
+const telegramBase = `http://127.0.0.1:${telegramMock.address().port}`;
+const TELEGRAM_CHAT_ID = "424242";
+
+console.log(`Starting wrangler dev on :${PORT}...`);
+const server = spawn(
+  "npx",
+  [
+    "wrangler", "dev", "--port", String(PORT), `--persist-to=${stateDir}`,
+    "--var", "TELEGRAM_BOT_TOKEN:e2e-fake-bot-token",
+    "--var", `TELEGRAM_CHAT_ID:${TELEGRAM_CHAT_ID}`,
+    "--var", `TELEGRAM_API_BASE:${telegramBase}`,
+  ],
+  { stdio: ["ignore", "pipe", "pipe"], env: wranglerEnv, detached: true },
+);
+let serverLog = "";
+server.stdout.on("data", (d) => (serverLog += d));
+server.stderr.on("data", (d) => (serverLog += d));
+
+try {
+  await waitForHealth();
+  // Local D1 can 500 on the very first queries while miniflare warms up;
+  // poll an authenticated read until it answers before starting.
+  for (let i = 0; ; i++) {
+    const probe = await rest(TOKENS.user, "/api/rooms");
+    if (probe.status === 200) break;
+    if (i > 30) throw new Error(`API never became ready (last ${probe.status})`);
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  const home = await fetch(`${BASE}/`);
+  const homeHtml = await home.text();
+  check("web chat UI is served at /",
+    home.status === 200 &&
+      (home.headers.get("cache-control") ?? "").includes("no-store") &&
+      homeHtml.includes("v0.7.1") &&
+      homeHtml.includes("js-error-banner") &&
+      homeHtml.includes("unhandledrejection") &&
+      homeHtml.includes("오류: ") &&
+      // Regression: the page is a TS template literal; a single backslash
+      // once shipped /p{Extended_Pictographic}/u, a parse error that
+      // killed every button on mobile.
+      homeHtml.includes("\\\\p{Extended_Pictographic}") &&
+      !homeHtml.includes("/p{Extended_Pictographic}") &&
+      (home.headers.get("content-type") ?? "").includes("text/html") &&
+      homeHtml.includes("듀엣방") &&
+      homeHtml.includes("토큰 변경") &&
+      homeHtml.includes("참여자 관리") &&
+      homeHtml.includes("이모티콘") &&
+      homeHtml.includes("해시태그") &&
+      homeHtml.includes("메시지 검색") &&
+      homeHtml.includes("토큰이 맞지 않아요. 토큰 변경에서 다시 넣어주세요.") &&
+      homeHtml.includes("메시지를 불러오지 못했어요") &&
+      homeHtml.includes("다시 시도") &&
+      homeHtml.includes("mention-popup") &&
+      homeHtml.includes("멘션할 참여자를 골라주세요") &&
+      homeHtml.includes("mentioned-me") &&
+      homeHtml.includes("attach-toggle") &&
+      homeHtml.includes("파일 첨부") &&
+      homeHtml.includes("attach-tray") &&
+      homeHtml.includes("image-overlay"));
+  // The served inline scripts must at least parse (a template-literal
+  // escaping bug once shipped a SyntaxError that killed the mobile UI).
+  const scriptBlocks = [...homeHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .map((m) => m[1]);
+  let scriptsParse = scriptBlocks.length >= 2;
+  for (const code of scriptBlocks) {
+    try { new Function(code); } catch { scriptsParse = false; }
+  }
+  check("served inline scripts parse", scriptsParse);
+  // Attachment UX regressions (v0.7.1): file drops anywhere on the page
+  // must attach instead of navigating the browser to the file, and the
+  // composer buttons must stay visible (flex shrink guards).
+  check("document-level file drop handlers + drop overlay served",
+    homeHtml.includes('document.addEventListener("dragenter"') &&
+      homeHtml.includes('document.addEventListener("dragover"') &&
+      homeHtml.includes('document.addEventListener("dragleave"') &&
+      homeHtml.includes('document.addEventListener("drop"') &&
+      homeHtml.includes("dragHasFiles") &&
+      homeHtml.includes("drop-overlay") &&
+      homeHtml.includes("여기에 놓으면 첨부돼요") &&
+      !homeHtml.includes("appEl.addEventListener"));
+  const composerHtml = homeHtml.slice(homeHtml.indexOf('id="composer"'),
+    homeHtml.indexOf("</form>", homeHtml.indexOf('id="composer"')));
+  check("composer keeps attach/emoji/input/send controls",
+    composerHtml.indexOf('id="attach-toggle"') !== -1 &&
+      composerHtml.indexOf('id="attach-toggle"') < composerHtml.indexOf('id="message-input"') &&
+      composerHtml.includes('id="emoji-toggle"') &&
+      composerHtml.includes('id="send"') &&
+      // flex guards so the textarea cannot squeeze the buttons out
+      homeHtml.includes("min-width: 0; min-height: 44px") &&
+      homeHtml.includes("#send { flex: 0 0 auto") &&
+      homeHtml.includes("min-height: 0;\n      overflow-y: auto"));
+  const apiRes = await fetch(`${BASE}/api/rooms`, {
+    headers: { authorization: `Bearer ${TOKENS.user}` },
+  });
+  check("API JSON is no-store (mobile WebKit must not cache polls)",
+    (apiRes.headers.get("cache-control") ?? "").includes("no-store"));
+  const health = await fetch(`${BASE}/health`).then((r) => r.json());
+  check("health reports version 0.7.1", health.ok === true && health.version === "0.7.1");
+
+  console.log("\n--- conversation transcript ---");
+
+  // 1. The human opens the room over REST.
+  const userText = `Morning, both of you! (${MARK})`;
+  const posted = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: userText }),
+  });
+  check("user can post via REST", posted.status === 201);
+  console.log(`[user] ${userText}`);
+
+  // 2. Duet connects over MCP, lists rooms, reads, replies.
+  const duet = new Client({ name: "duet-e2e", version: "0.1.0" });
+  await duet.connect(
+    new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${TOKENS.duet}` } },
+    }),
+  );
+  const toolJson = async (name, args = {}) => {
+    const result = await duet.callTool({ name, arguments: args });
+    return JSON.parse(result.content[0].text);
+  };
+
+  const { rooms } = await toolJson("list_rooms");
+  check("duet sees the lobby via MCP list_rooms",
+    rooms.some((r) => r.id === "lobby"));
+
+  const firstRead = await toolJson("read_messages", { room_id: "lobby", since: 0 });
+  const seenByDuet = firstRead.messages.filter((m) => m.body.includes(MARK));
+  check("duet reads the user's message", seenByDuet.length === 1);
+  check("message is attributed to the user", seenByDuet[0]?.authorId === "user");
+
+  const duetText = `Morning! I checked the calendar — nothing urgent. (${MARK})`;
+  await toolJson("send_message", { room_id: "lobby", text: duetText });
+  console.log(`[duet] ${duetText}`);
+
+  // 3. Muse joins through the CLI client.
+  const museRead = museCli(["read", "lobby", "--since", "0"]);
+  check("muse CLI reads user + duet messages",
+    museRead.includes(userText) && museRead.includes(duetText));
+
+  const museText = `I'll draft today's plan and drop it here. (${MARK})`;
+  museCli(["send", "lobby", museText]);
+  console.log(`[muse] ${museText}`);
+
+  // 4. Duet catches up with its cursor: only Muse's message is new.
+  const catchUp = await toolJson("read_messages", {
+    room_id: "lobby",
+    since: firstRead.nextCursor,
+  });
+  const newBodies = catchUp.messages.map((m) => m.body);
+  check("cursor read returns only new messages",
+    newBodies.some((b) => b === museText) &&
+      !newBodies.some((b) => b === userText));
+
+  // 5. Room status shows all three participants.
+  const status = await toolJson("room_status", { room_id: "lobby" });
+  const ids = status.participants.map((p) => p.id).sort();
+  check("room_status lists user, duet, muse",
+    JSON.stringify(ids) === JSON.stringify(["duet", "muse", "user"]));
+  check("everyone has spoken",
+    status.participants.every((p) => p.lastMessageAt !== null));
+
+  // 6. Auth: a bad token is rejected on both doors.
+  const badRest = await rest("not-a-token", "/api/rooms");
+  check("bad token rejected on REST (401)", badRest.status === 401);
+  const badMcp = await fetch(`${BASE}/mcp`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+  check("missing token rejected on MCP (401)", badMcp.status === 401);
+
+  await duet.close();
+
+  // 7. Participant management: only the admin (user) may invite/remove.
+  console.log("\n--- participant management ---");
+  const meUser = await rest(TOKENS.user, "/api/me");
+  check("/api/me identifies the admin",
+    meUser.status === 200 && meUser.data.participant.id === "user" &&
+      meUser.data.participant.isAdmin === true);
+  const meDuet = await rest(TOKENS.duet, "/api/me");
+  check("/api/me identifies a non-admin agent",
+    meDuet.status === 200 && meDuet.data.participant.isAdmin === false);
+
+  const forbiddenList = await rest(TOKENS.duet, "/api/participants");
+  check("non-admin cannot list participants (403)", forbiddenList.status === 403);
+  const forbiddenCreate = await rest(TOKENS.duet, "/api/participants", {
+    method: "POST",
+    body: JSON.stringify({ display_name: "Nope", kind: "human" }),
+  });
+  check("non-admin cannot invite (403)", forbiddenCreate.status === 403);
+  const forbiddenDelete = await rest(TOKENS.duet, "/api/participants/muse", {
+    method: "DELETE",
+  });
+  check("non-admin cannot remove participants (403)", forbiddenDelete.status === 403);
+
+  const inviteHuman = await rest(TOKENS.user, "/api/participants", {
+    method: "POST",
+    body: JSON.stringify({ id: "friend", display_name: "Friend", kind: "human" }),
+  });
+  check("admin invites a human (201 + token once)",
+    inviteHuman.status === 201 &&
+      inviteHuman.data.participant.id === "friend" &&
+      typeof inviteHuman.data.token === "string" &&
+      inviteHuman.data.token.length > 10);
+  const friendToken = inviteHuman.data.token;
+
+  const duplicate = await rest(TOKENS.user, "/api/participants", {
+    method: "POST",
+    body: JSON.stringify({ id: "friend", display_name: "Again", kind: "human" }),
+  });
+  check("duplicate id rejected (409)", duplicate.status === 409);
+
+  const badId = await rest(TOKENS.user, "/api/participants", {
+    method: "POST",
+    body: JSON.stringify({ id: "Bad Id!", display_name: "Bad", kind: "human" }),
+  });
+  check("invalid id rejected (400)", badId.status === 400);
+
+  const inviteAgent = await rest(TOKENS.user, "/api/participants", {
+    method: "POST",
+    body: JSON.stringify({ display_name: "Helper Agent", kind: "agent" }),
+  });
+  check("admin invites an agent (generated id + token)",
+    inviteAgent.status === 201 &&
+      inviteAgent.data.participant.kind === "agent" &&
+      typeof inviteAgent.data.token === "string");
+  const helperToken = inviteAgent.data.token;
+  const helperId = inviteAgent.data.participant.id;
+
+  const list = await rest(TOKENS.user, "/api/participants");
+  const listedIds = list.data.participants.map((x) => x.id);
+  check("participant list shows originals + invitees, no hashes",
+    list.status === 200 &&
+      ["user", "duet", "muse", "friend", helperId].every((id) => listedIds.includes(id)) &&
+      !JSON.stringify(list.data).includes("token_hash") &&
+      !JSON.stringify(list.data).includes("tokenHash"));
+
+  // Invited human: REST read + post.
+  const friendText = `Hi everyone, thanks for the invite! (${MARK})`;
+  const friendPost = await rest(friendToken, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: friendText }),
+  });
+  check("invited human can post via REST", friendPost.status === 201);
+  const friendRead = await rest(friendToken, "/api/rooms/lobby/messages?since=0");
+  check("invited human can read the room",
+    friendRead.status === 200 &&
+      friendRead.data.messages.some((m) => m.body === userText));
+
+  // Invited agent: MCP tools.
+  const helper = new Client({ name: "helper-e2e", version: "0.1.0" });
+  await helper.connect(
+    new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${helperToken}` } },
+    }),
+  );
+  const helperJson = async (name, args = {}) => {
+    const result = await helper.callTool({ name, arguments: args });
+    return JSON.parse(result.content[0].text);
+  };
+  const helperRooms = await helperJson("list_rooms");
+  check("invited agent sees the lobby via MCP",
+    helperRooms.rooms.some((r) => r.id === "lobby"));
+  const helperText = `Helper agent checking in. (${MARK})`;
+  await helperJson("send_message", { room_id: "lobby", text: helperText });
+  const helperRead = await helperJson("read_messages", { room_id: "lobby", since: 0 });
+  check("invited agent can read + post via MCP",
+    helperRead.messages.some((m) => m.body === friendText) &&
+      helperRead.messages.some((m) => m.body === helperText && m.authorId === helperId));
+  await helper.close();
+
+  // Removal: token dies, past messages stay, admin/self protected.
+  const removeSelf = await rest(TOKENS.user, "/api/participants/user", {
+    method: "DELETE",
+  });
+  check("admin cannot remove self/admin (400/403)",
+    removeSelf.status === 400 || removeSelf.status === 403);
+  const removed = await rest(TOKENS.user, "/api/participants/friend", {
+    method: "DELETE",
+  });
+  check("admin removes the invited human", removed.status === 200);
+  const deadToken = await rest(friendToken, "/api/rooms");
+  check("removed participant token rejected (401)", deadToken.status === 401);
+  const afterRemoval = await rest(TOKENS.user, "/api/rooms/lobby/messages?since=0");
+  check("removed participant's past messages remain, attributed",
+    afterRemoval.data.messages.some(
+      (m) => m.body === friendText && m.authorName === "Friend",
+    ));
+  const listAfter = await rest(TOKENS.user, "/api/participants");
+  check("removed participant no longer listed",
+    !listAfter.data.participants.some((x) => x.id === "friend"));
+
+
+  // 8. KakaoTalk-style features: hashtags, search, reactions, reply,
+  //    read receipts, pinned notice, single-emoji sticker message.
+  console.log("\n--- chat features ---");
+  const duet2 = new Client({ name: "duet-e2e-2", version: "0.1.0" });
+  await duet2.connect(
+    new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${TOKENS.duet}` } },
+    }),
+  );
+  const toolJson2 = async (name, args = {}) => {
+    const result = await duet2.callTool({ name, arguments: args });
+    return JSON.parse(result.content[0].text);
+  };
+
+  const tagMsg1 = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: `내일 #회의 자료 준비해요 (${MARK})` }),
+  });
+  const tagMsg2 = await rest(TOKENS.muse, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: `#회의 안건 정리했어요 #할일 (${MARK})` }),
+  });
+  check("hashtag messages post", tagMsg1.status === 201 && tagMsg2.status === 201);
+
+  const tagFilter = await rest(
+    TOKENS.user,
+    "/api/rooms/lobby/messages?since=0&tag=" + encodeURIComponent("회의"),
+  );
+  check("tag filter returns only #회의 messages",
+    tagFilter.status === 200 &&
+      tagFilter.data.messages.length === 2 &&
+      tagFilter.data.messages.every((m) => m.body.includes("#회의")));
+  const tagFilterMcp = await toolJson2("read_messages", {
+    room_id: "lobby", since: 0, tag: "#할일",
+  });
+  check("MCP read_messages tag filter works",
+    tagFilterMcp.messages.length === 1 &&
+      tagFilterMcp.messages[0].id === tagMsg2.data.sent.id);
+
+  const tags = await rest(TOKENS.user, "/api/rooms/lobby/tags");
+  check("tags endpoint counts, sorted by count desc",
+    tags.status === 200 &&
+      tags.data.tags[0].tag === "회의" && tags.data.tags[0].count === 2 &&
+      tags.data.tags.some((t) => t.tag === "할일" && t.count === 1));
+
+  const search = await rest(
+    TOKENS.user,
+    "/api/rooms/lobby/messages?since=0&q=" + encodeURIComponent("안건"),
+  );
+  check("keyword search finds matching message only",
+    search.status === 200 && search.data.messages.length === 1 &&
+      search.data.messages[0].id === tagMsg2.data.sent.id);
+
+  // Reactions: add, change, second reactor via MCP, remove.
+  const targetId = tagMsg1.data.sent.id;
+  const react1 = await rest(TOKENS.muse, `/api/rooms/lobby/messages/${targetId}/reactions`, {
+    method: "POST", body: JSON.stringify({ emoji: "❤️" }),
+  });
+  check("reaction added with count + who",
+    react1.status === 200 &&
+      react1.data.reactions.length === 1 &&
+      react1.data.reactions[0].emoji === "❤️" &&
+      react1.data.reactions[0].count === 1 &&
+      react1.data.reactions[0].participantIds.includes("muse"));
+  const reactChange = await rest(TOKENS.muse, `/api/rooms/lobby/messages/${targetId}/reactions`, {
+    method: "POST", body: JSON.stringify({ emoji: "👍" }),
+  });
+  check("re-reacting changes emoji (still one reaction)",
+    reactChange.data.reactions.length === 1 &&
+      reactChange.data.reactions[0].emoji === "👍" &&
+      reactChange.data.reactions[0].count === 1);
+  const reactMcp = await toolJson2("react", {
+    room_id: "lobby", message_id: targetId, emoji: "👍",
+  });
+  check("MCP react tool adds agent reaction (count 2)",
+    reactMcp.reactions.length === 1 && reactMcp.reactions[0].count === 2 &&
+      reactMcp.reactions[0].participantIds.includes("duet"));
+  const badEmoji = await rest(TOKENS.muse, `/api/rooms/lobby/messages/${targetId}/reactions`, {
+    method: "POST", body: JSON.stringify({ emoji: "🦄" }),
+  });
+  check("disallowed reaction emoji rejected (400)", badEmoji.status === 400);
+  const reactRemove = await rest(TOKENS.muse, `/api/rooms/lobby/messages/${targetId}/reactions`, {
+    method: "DELETE",
+  });
+  check("reaction removal leaves the other reactor",
+    reactRemove.status === 200 &&
+      reactRemove.data.reactions.length === 1 &&
+      reactRemove.data.reactions[0].count === 1 &&
+      reactRemove.data.reactions[0].participantIds.includes("duet"));
+
+  // Reply/quote via REST and MCP.
+  const reply = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: `확인했어요 (${MARK})`, reply_to: targetId }),
+  });
+  check("reply stores quote of original",
+    reply.status === 201 &&
+      reply.data.sent.replyTo === targetId &&
+      reply.data.sent.replyToMessage.id === targetId &&
+      reply.data.sent.replyToMessage.authorId === "user");
+  const replyMcp = await toolJson2("send_message", {
+    room_id: "lobby", text: `저도 확인요 (${MARK})`, reply_to: targetId,
+  });
+  check("MCP send_message reply_to works",
+    replyMcp.sent.replyTo === targetId &&
+      replyMcp.sent.replyToMessage.body.includes("#회의"));
+  const badReply = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: "x", reply_to: 999999 }),
+  });
+  check("reply to missing message rejected (404)", badReply.status === 404);
+
+  // Single-emoji sticker message.
+  const sticker = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST", body: JSON.stringify({ text: "🎉" }),
+  });
+  check("single-emoji message stored", sticker.status === 201 && sticker.data.sent.body === "🎉");
+
+  // Read receipts: members are user, duet, muse, helper agent.
+  const receiptMsg = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST", body: JSON.stringify({ text: `읽음 확인용 (${MARK})` }),
+  });
+  const receiptId = receiptMsg.data.sent.id;
+  check("new message unread by all other members",
+    receiptMsg.data.sent.unreadCount === 3);
+  await toolJson2("read_messages", { room_id: "lobby", since: 0 });
+  const afterDuetRead = await rest(TOKENS.user, "/api/rooms/lobby/messages?since=0&limit=200");
+  const receiptSeen1 = afterDuetRead.data.messages.find((m) => m.id === receiptId);
+  check("unread count drops after duet reads", receiptSeen1.unreadCount === 2);
+  museCli(["read", "lobby", "--since", "0"]);
+  const afterMuseRead = await rest(TOKENS.user, "/api/rooms/lobby/messages?since=0&limit=200");
+  const receiptSeen2 = afterMuseRead.data.messages.find((m) => m.id === receiptId);
+  check("unread count drops after muse reads (helper still unread)",
+    receiptSeen2.unreadCount === 1);
+  const markReadRes = await rest(helperToken, "/api/rooms/lobby/read", {
+    method: "POST", body: JSON.stringify({ message_id: receiptId }),
+  });
+  check("explicit mark-read endpoint works",
+    markReadRes.status === 200 && markReadRes.data.lastReadMessageId >= receiptId);
+  const afterAllRead = await rest(TOKENS.user, "/api/rooms/lobby/messages?since=0&limit=200");
+  check("unread count reaches zero when everyone read",
+    afterAllRead.data.messages.find((m) => m.id === receiptId).unreadCount === 0);
+
+  // Pinned notice: admin only.
+  const forbiddenPin = await rest(TOKENS.duet, "/api/rooms/lobby/pin", {
+    method: "POST", body: JSON.stringify({ message_id: targetId }),
+  });
+  check("non-admin cannot pin (403)", forbiddenPin.status === 403);
+  const pinned = await rest(TOKENS.user, "/api/rooms/lobby/pin", {
+    method: "POST", body: JSON.stringify({ message_id: targetId }),
+  });
+  check("admin pins a notice",
+    pinned.status === 200 && pinned.data.pinnedMessage.id === targetId &&
+      pinned.data.pinnedMessage.pinned === true);
+  const statusPinned = await toolJson2("room_status", { room_id: "lobby" });
+  check("room_status includes pinned message",
+    statusPinned.pinnedMessage && statusPinned.pinnedMessage.id === targetId);
+  const forbiddenUnpin = await rest(TOKENS.duet, "/api/rooms/lobby/pin", {
+    method: "DELETE",
+  });
+  check("non-admin cannot unpin (403)", forbiddenUnpin.status === 403);
+  const unpinned = await rest(TOKENS.user, "/api/rooms/lobby/pin", { method: "DELETE" });
+  check("admin unpins", unpinned.status === 200 && unpinned.data.pinnedMessage === null);
+  const statusUnpinned = await rest(TOKENS.user, "/api/rooms/lobby/status");
+  check("status shows no pinned message after unpin",
+    statusUnpinned.data.pinnedMessage === null);
+
+
+  // 8b. @mentions: Korean aliases, ids, display names, particles,
+  //     unknown names, mentionsForMe, pulse lastMentions.
+  console.log("\n--- mentions ---");
+  const meMention = await rest(TOKENS.duet, "/api/me");
+  check("/api/me carries aliases + canonical mention name",
+    meMention.data.participant.displayName === "척척이" &&
+      meMention.data.participant.mentionName === "척척이" &&
+      meMention.data.participant.aliases.includes("척척이") &&
+      meMention.data.participant.aliases.includes("듀엣"));
+
+  const mentionMsg1 = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: `@척척이아 이거 봐줘 @똑똑이도 같이 (${MARK})` }),
+  });
+  check("Korean aliases + particles parse to participant ids",
+    mentionMsg1.status === 201 &&
+      JSON.stringify(mentionMsg1.data.sent.mentions) ===
+        JSON.stringify(["duet", "muse"]));
+
+  const pulseMention = await fetch(`${BASE}/api/rooms/lobby/pulse`)
+    .then((r) => r.json());
+  check("pulse lastMentions lists mentioned ids, no text",
+    JSON.stringify(pulseMention.lastMentions) ===
+      JSON.stringify(["duet", "muse"]) &&
+      pulseMention.lastSenderId === "user");
+
+  const statusDuetMention = await rest(TOKENS.duet, "/api/rooms/lobby/status");
+  check("room_status mentionsForMe counts unread mentions",
+    statusDuetMention.data.mentionsForMe === 1);
+  await toolJson2("read_messages", { room_id: "lobby", since: 0 });
+  const statusDuetRead = await toolJson2("room_status", { room_id: "lobby" });
+  check("mentionsForMe clears after reading",
+    statusDuetRead.mentionsForMe === 0);
+
+  const mentionMsg2 = await rest(TOKENS.muse, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: `@주인님 확인했어요 @duet @Claude Duet (${MARK})` }),
+  });
+  check("alias + id + display name mention, deduped",
+    mentionMsg2.status === 201 &&
+      JSON.stringify(mentionMsg2.data.sent.mentions) ===
+        JSON.stringify(["user", "duet"]));
+  const statusUserMention = await rest(TOKENS.user, "/api/rooms/lobby/status");
+  check("mentionsForMe works for the human too",
+    statusUserMention.data.mentionsForMe === 1);
+
+  const mentionNone = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({
+      text: `@없는사람 @듀엣방 메일은 a@duet.com (${MARK})`,
+    }),
+  });
+  check("unknown @name, noun, and email are not mentions",
+    mentionNone.status === 201 &&
+      JSON.stringify(mentionNone.data.sent.mentions) === "[]");
+
+  const mentionMcp = await toolJson2("send_message", {
+    room_id: "lobby", text: `@똑똑이 답장 부탁해 (${MARK})`,
+  });
+  check("MCP send_message parses mentions",
+    JSON.stringify(mentionMcp.sent.mentions) === JSON.stringify(["muse"]));
+  const mentionRead = await rest(TOKENS.muse, "/api/rooms/lobby/messages?since=0&limit=200");
+  const mentionSeen = mentionRead.data.messages.find(
+    (m) => m.id === mentionMsg1.data.sent.id,
+  );
+  check("REST read returns stored mentions",
+    JSON.stringify(mentionSeen.mentions) === JSON.stringify(["duet", "muse"]));
+
+  const inviteAlias = await rest(TOKENS.user, "/api/participants", {
+    method: "POST",
+    body: JSON.stringify({
+      id: "alias-agent", display_name: "Alias Agent", kind: "agent",
+      aliases: ["도우미"],
+    }),
+  });
+  check("invite accepts aliases",
+    inviteAlias.status === 201 &&
+      inviteAlias.data.participant.mentionName === "도우미");
+  const mentionAlias = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: `@도우미 안녕 @Helper Agent 도 안녕 (${MARK})` }),
+  });
+  check("invited alias + multi-word display name mention",
+    JSON.stringify(mentionAlias.data.sent.mentions) ===
+      JSON.stringify(["alias-agent", helperId]));
+
+
+  // 8c. Telegram mention notification (mock Bot API server above).
+  console.log("\n--- telegram mention notification ---");
+  const waitTelegram = async (count, timeoutMs = 5000) => {
+    const start = Date.now();
+    while (telegramCalls.length < count && Date.now() - start < timeoutMs) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return telegramCalls.length;
+  };
+  const telegramBaseline = telegramCalls.length;
+  const tgMsg = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: `@척척이 텔레그램 확인해줘 (${MARK})` }),
+  });
+  check("telegram: @척척이 mention triggers one Bot API call",
+    tgMsg.status === 201 &&
+      (await waitTelegram(telegramBaseline + 1)) === telegramBaseline + 1);
+  const tgCall = telegramCalls[telegramCalls.length - 1];
+  check("telegram: call shape (sendMessage, chat_id, text)",
+    tgCall.method === "POST" &&
+      tgCall.url.endsWith("/sendMessage") &&
+      String(tgCall.body.chat_id) === TELEGRAM_CHAT_ID &&
+      tgCall.body.text.includes(`🔔 듀엣방 @척척이 멘션 (#${tgMsg.data.sent.id})`) &&
+      tgCall.body.text.includes("You: @척척이 텔레그램 확인해줘") &&
+      tgCall.body.text.includes('메인 채팅에서 "듀엣방 확인하고 답장해줘"'));
+
+  const tgAliasMsg = await rest(TOKENS.muse, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: `@듀엣 별칭도 울려야 해 (${MARK})` }),
+  });
+  check("telegram: @듀엣 alias mention also triggers",
+    tgAliasMsg.status === 201 &&
+      (await waitTelegram(telegramBaseline + 2)) === telegramBaseline + 2);
+
+  const tgMcpMsg = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: `멘션 없는 글 (${MARK})` }),
+  });
+  await new Promise((r) => setTimeout(r, 800));
+  check("telegram: no mention -> no call",
+    tgMcpMsg.status === 201 && telegramCalls.length === telegramBaseline + 2);
+
+  const tgSelfMsg = await toolJson2("send_message", {
+    room_id: "lobby", text: `@척척이 나 자신 멘션 (${MARK})`,
+  });
+  await new Promise((r) => setTimeout(r, 800));
+  check("telegram: duet mentioning itself -> no call",
+    JSON.stringify(tgSelfMsg.sent.mentions) === JSON.stringify(["duet"]) &&
+      telegramCalls.length === telegramBaseline + 2);
+
+  // notify.ts unit checks with a mocked fetch: secrets unset is a
+  // graceful no-op, and a failing Telegram call never throws.
+  const notifyBundle = join(stateDir, "notify.mjs");
+  execFileSync("npx", [
+    "esbuild", "src/notify.ts", "--bundle", "--format=esm",
+    `--outfile=${notifyBundle}`,
+  ], { encoding: "utf8", env: wranglerEnv });
+  const { notifyDuetMention } = await import(notifyBundle);
+  const fakeCtx = () => {
+    const pending = [];
+    return {
+      pending,
+      waitUntil(p) { pending.push(p); },
+      async settle() { await Promise.all(pending); },
+    };
+  };
+  const fakeMessage = (overrides = {}) => ({
+    id: 99, roomId: "lobby", authorId: "user", authorName: "You",
+    body: "@척척이 단위 테스트", createdAt: "", replyTo: null,
+    replyToMessage: null, reactions: [], unreadCount: 0, pinned: false,
+    mentions: ["duet"], ...overrides,
+  });
+  const realFetch = globalThis.fetch;
+  let unitCalls = [];
+  globalThis.fetch = async (url, options) => {
+    unitCalls.push({ url: String(url), body: JSON.parse(options.body) });
+    return { ok: true, status: 200 };
+  };
+  try {
+    let ctx = fakeCtx();
+    notifyDuetMention({}, ctx, fakeMessage());
+    await ctx.settle();
+    check("telegram unit: secrets unset -> no-op, no fetch",
+      unitCalls.length === 0);
+
+    ctx = fakeCtx();
+    notifyDuetMention(
+      { TELEGRAM_BOT_TOKEN: "unit-token", TELEGRAM_CHAT_ID: "777" },
+      ctx, fakeMessage({ authorId: "duet" }),
+    );
+    await ctx.settle();
+    check("telegram unit: duet self-mention -> no fetch",
+      unitCalls.length === 0);
+
+    ctx = fakeCtx();
+    notifyDuetMention(
+      { TELEGRAM_BOT_TOKEN: "unit-token", TELEGRAM_CHAT_ID: "777" },
+      ctx, fakeMessage({ mentions: ["muse"] }),
+    );
+    await ctx.settle();
+    check("telegram unit: someone else mentioned -> no fetch",
+      unitCalls.length === 0);
+
+    globalThis.fetch = async () => { throw new Error("network down"); };
+    ctx = fakeCtx();
+    notifyDuetMention(
+      { TELEGRAM_BOT_TOKEN: "unit-token", TELEGRAM_CHAT_ID: "777" },
+      ctx, fakeMessage(),
+    );
+    await ctx.settle(); // must resolve, never reject
+    check("telegram unit: fetch failure is swallowed", true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  // 9. Pulse: unauthenticated activity metadata for watcher scripts.
+  console.log("\n--- pulse ---");
+  const pulseRes = await fetch(`${BASE}/api/rooms/lobby/pulse`);
+  const pulseRaw = await pulseRes.text();
+  const pulse = JSON.parse(pulseRaw);
+  check("pulse needs no auth and returns metadata shape",
+    pulseRes.status === 200 &&
+      (pulseRes.headers.get("cache-control") ?? "").includes("no-store") &&
+      pulse.room === "lobby" &&
+      Number.isInteger(pulse.messageCount) && pulse.messageCount > 0 &&
+      Number.isInteger(pulse.lastMessageId) && pulse.lastMessageId > 0 &&
+      typeof pulse.lastSenderId === "string" &&
+      Array.isArray(pulse.lastMentions) &&
+      typeof pulse.updatedAt === "string" && pulse.updatedAt.endsWith("Z"));
+  check("pulse never leaks message text",
+    !pulseRaw.includes(MARK) && !pulseRaw.includes("회의"));
+  const pulseUnknown = await fetch(`${BASE}/api/rooms/nope/pulse`);
+  check("pulse unknown room is 404", pulseUnknown.status === 404);
+
+  const pulsePost = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: `펄스 확인용 (${MARK})` }),
+  });
+  const pulseAfter = await fetch(`${BASE}/api/rooms/lobby/pulse`)
+    .then((r) => r.json());
+  check("pulse advances after posting (count, last id, sender)",
+    pulsePost.status === 201 &&
+      pulseAfter.messageCount === pulse.messageCount + 1 &&
+      pulseAfter.lastMessageId === pulsePost.data.sent.id &&
+      pulseAfter.lastMessageId > pulse.lastMessageId &&
+      pulseAfter.lastSenderId === "user" &&
+      JSON.stringify(pulseAfter.lastMentions) === "[]");
+
+  // 10. Attachments: upload (KV), download, message payloads, ACLs.
+  console.log("\n--- attachments ---");
+  const upload = async (token, room, name, bytes, type) => {
+    const form = new FormData();
+    form.append("file", new Blob([bytes], { type }), name);
+    const res = await fetch(`${BASE}/api/rooms/${room}/files`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      body: form,
+    });
+    return { status: res.status, data: await res.json().catch(() => ({})) };
+  };
+  const download = async (token, id) => {
+    const res = await fetch(`${BASE}/api/files/${id}`, {
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+    });
+    return {
+      status: res.status,
+      headers: res.headers,
+      bytes: new Uint8Array(await res.arrayBuffer()),
+    };
+  };
+
+  // 1x1 transparent PNG.
+  const pngBytes = Uint8Array.from(atob(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==",
+  ), (c) => c.charCodeAt(0));
+  const upPng = await upload(TOKENS.user, "lobby", "사진 (1).png", pngBytes, "image/png");
+  check("upload image returns file record",
+    upPng.status === 201 &&
+      upPng.data.file.name === "사진 (1).png" &&
+      upPng.data.file.contentType === "image/png" &&
+      upPng.data.file.size === pngBytes.length &&
+      upPng.data.file.url === `/api/files/${upPng.data.file.id}`);
+  const dlPng = await download(TOKENS.duet, upPng.data.file.id);
+  check("member downloads byte-identical image, inline",
+    dlPng.status === 200 &&
+      dlPng.bytes.length === pngBytes.length &&
+      dlPng.bytes.every((b, i) => b === pngBytes[i]) &&
+      (dlPng.headers.get("content-type") ?? "").includes("image/png") &&
+      (dlPng.headers.get("content-disposition") ?? "").startsWith("inline") &&
+      (dlPng.headers.get("cache-control") ?? "").includes("private"));
+  const dlAnon = await download(null, upPng.data.file.id);
+  check("download without token rejected (401)", dlAnon.status === 401);
+  const upAnon = await upload("not-a-token", "lobby", "x.png", pngBytes, "image/png");
+  check("upload with bad token rejected (401)", upAnon.status === 401);
+
+  const attachMsg = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({
+      text: `사진 보낼게요 (${MARK})`,
+      attachment_ids: [upPng.data.file.id],
+    }),
+  });
+  check("message with attachment carries metadata",
+    attachMsg.status === 201 &&
+      attachMsg.data.sent.attachments.length === 1 &&
+      attachMsg.data.sent.attachments[0].id === upPng.data.file.id &&
+      attachMsg.data.sent.attachments[0].name === "사진 (1).png");
+  const attachRead = await toolJson2("read_messages", { room_id: "lobby", since: 0, limit: 200 });
+  const attachSeen = attachRead.messages.find((m) => m.id === attachMsg.data.sent.id);
+  check("MCP read shows attachment metadata + url",
+    attachSeen.attachments.length === 1 &&
+      attachSeen.attachments[0].url === `/api/files/${upPng.data.file.id}` &&
+      attachSeen.attachments[0].contentType === "image/png");
+
+  const reuse = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: "다시", attachment_ids: [upPng.data.file.id] }),
+  });
+  check("already-sent attachment cannot be reused (400)", reuse.status === 400);
+
+  // Empty text with an attachment, via MCP (duet uploads its own file).
+  const upTxt = await upload(TOKENS.duet, "lobby", "메모.txt",
+    new TextEncoder().encode("척척이 메모"), "text/plain");
+  check("agent uploads a text file", upTxt.status === 201);
+  const emptyTextMsg = await toolJson2("send_message", {
+    room_id: "lobby", text: "", attachment_ids: [upTxt.data.file.id],
+  });
+  check("empty-text message with attachment (MCP)",
+    emptyTextMsg.sent.body === "" &&
+      emptyTextMsg.sent.attachments.length === 1 &&
+      emptyTextMsg.sent.attachments[0].name === "메모.txt");
+  const dlTxt = await download(TOKENS.muse, upTxt.data.file.id);
+  check("text attachment downloads inline as text/plain",
+    dlTxt.status === 200 &&
+      (dlTxt.headers.get("content-type") ?? "").includes("text/plain") &&
+      new TextDecoder().decode(dlTxt.bytes) === "척척이 메모");
+
+  // Someone else's unattached upload cannot be attached.
+  const upOthers = await upload(TOKENS.muse, "lobby", "똑똑이것.png", pngBytes, "image/png");
+  const steal = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: "내 것인 척", attachment_ids: [upOthers.data.file.id] }),
+  });
+  check("attaching another participant's upload rejected (400)",
+    steal.status === 400);
+
+  const tooMany = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({
+      text: "많이",
+      attachment_ids: ["a", "b", "c", "d", "e"],
+    }),
+  });
+  check("more than 4 attachments rejected (400)", tooMany.status === 400);
+
+  // Blocked types and oversize.
+  for (const badName of ["evil.svg", "page.html", "run.exe", "script.js"]) {
+    const bad = await upload(TOKENS.user, "lobby", badName,
+      new TextEncoder().encode("<svg onload=alert(1)>"), "image/svg+xml");
+    check(`blocked type ${badName} rejected (415)`,
+      bad.status === 415 && typeof bad.data.error === "string");
+  }
+  const oversize = await upload(TOKENS.user, "lobby", "big.zip",
+    new Uint8Array(10 * 1024 * 1024 + 1), "application/zip");
+  check("oversize file rejected (413) with Korean error",
+    oversize.status === 413 && oversize.data.error.includes("10MB"));
+  const emptyFile = await upload(TOKENS.user, "lobby", "empty.txt",
+    new Uint8Array(0), "text/plain");
+  check("empty file rejected (400)", emptyFile.status === 400);
+
+  // Non-image downloads as attachment disposition.
+  const upZip = await upload(TOKENS.user, "lobby", "자료.zip",
+    new Uint8Array([80, 75, 3, 4, 1, 2, 3]), "application/zip");
+  const dlZip = await download(TOKENS.user, upZip.data.file.id);
+  check("zip downloads with attachment disposition",
+    dlZip.status === 200 &&
+      (dlZip.headers.get("content-disposition") ?? "").startsWith("attachment"));
+
+  // Room ACL: secret room is user-only.
+  const upSecretForbidden = await upload(TOKENS.duet, "secret", "x.png", pngBytes, "image/png");
+  check("non-member upload rejected (404)", upSecretForbidden.status === 404);
+  const upSecret = await upload(TOKENS.user, "secret", "비밀.png", pngBytes, "image/png");
+  check("member upload to own room works", upSecret.status === 201);
+  const dlSecret = await download(TOKENS.duet, upSecret.data.file.id);
+  check("non-member download rejected (404)", dlSecret.status === 404);
+  const crossRoom = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: "교차", attachment_ids: [upSecret.data.file.id] }),
+  });
+  check("attachment from another room rejected (400)", crossRoom.status === 400);
+  const dlMissing = await download(TOKENS.user, "00000000-0000-0000-0000-000000000000");
+  check("unknown file id is 404", dlMissing.status === 404);
+
+  await duet2.close();
+
+  console.log("--- end transcript ---\n");
+} catch (err) {
+  failures++;
+  console.error("E2E error:", err);
+  console.error("--- wrangler dev log (tail) ---\n" + serverLog.slice(-3000));
+} finally {
+  // Kill the whole process group: npx wraps wrangler wraps workerd, and
+  // signalling only the wrapper leaves the server holding the port.
+  try { process.kill(-server.pid, "SIGTERM"); } catch { server.kill("SIGTERM"); }
+  telegramMock.close();
+  rmSync(stateDir, { recursive: true, force: true });
+}
+
+console.log(failures === 0 ? "E2E PASSED" : `E2E FAILED (${failures} checks)`);
+process.exit(failures === 0 ? 0 : 1);

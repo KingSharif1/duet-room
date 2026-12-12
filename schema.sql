@@ -1,0 +1,84 @@
+-- duet-room schema (Cloudflare D1 / SQLite)
+--
+-- Design notes:
+--   * messages.id is a monotonically increasing integer and doubles as the
+--     read cursor: clients pass `since = <last id seen>` and get everything
+--     after it. No timestamps needed for correctness.
+--   * Participants authenticate with a bearer token. Only the SHA-256 hash
+--     of the token is stored, so a database leak does not leak usable tokens.
+--   * room_members exists from day one even though v0.1 puts everyone in
+--     every room; it is where per-room ACLs will live later.
+
+CREATE TABLE IF NOT EXISTS participants (
+  id           TEXT PRIMARY KEY,          -- slug, e.g. 'user', 'duet', 'muse'
+  display_name TEXT NOT NULL,
+  kind         TEXT NOT NULL CHECK (kind IN ('human', 'agent')),
+  is_admin     INTEGER NOT NULL DEFAULT 0, -- 1 = can invite/remove participants
+  aliases      TEXT NOT NULL DEFAULT '[]', -- JSON array of @mention aliases
+  token_hash   TEXT NOT NULL UNIQUE,      -- hex SHA-256 of the bearer token
+  created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  deleted_at   TEXT                        -- tombstone: removed, messages kept
+);
+
+CREATE TABLE IF NOT EXISTS rooms (
+  id                TEXT PRIMARY KEY,     -- slug, e.g. 'lobby'
+  name              TEXT NOT NULL,
+  pinned_message_id INTEGER REFERENCES messages(id), -- 공지 (one per room)
+  created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS room_members (
+  room_id              TEXT NOT NULL REFERENCES rooms(id),
+  participant_id       TEXT NOT NULL REFERENCES participants(id),
+  last_read_message_id INTEGER NOT NULL DEFAULT 0, -- read receipts
+  PRIMARY KEY (room_id, participant_id)
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,  -- also the read cursor
+  room_id    TEXT NOT NULL REFERENCES rooms(id),
+  author_id  TEXT NOT NULL REFERENCES participants(id),
+  body       TEXT NOT NULL,
+  reply_to   INTEGER REFERENCES messages(id), -- quoted message, if any
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- One reaction per participant per message; re-reacting changes the emoji.
+CREATE TABLE IF NOT EXISTS reactions (
+  message_id     INTEGER NOT NULL REFERENCES messages(id),
+  participant_id TEXT NOT NULL REFERENCES participants(id),
+  emoji          TEXT NOT NULL,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (message_id, participant_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reactions_message ON reactions (message_id);
+
+-- Who each message @mentions (parsed at send time from id, display
+-- name, and aliases; see src/mentions.ts).
+CREATE TABLE IF NOT EXISTS message_mentions (
+  message_id     INTEGER NOT NULL REFERENCES messages(id),
+  participant_id TEXT NOT NULL REFERENCES participants(id),
+  PRIMARY KEY (message_id, participant_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_message_mentions_participant
+  ON message_mentions (participant_id, message_id);
+
+CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages (room_id, id);
+
+-- File attachments: bytes in Workers KV (binding FILES, key = id);
+-- message_id is NULL between upload and the message that sends it.
+CREATE TABLE IF NOT EXISTS attachments (
+  id           TEXT PRIMARY KEY,          -- uuid, also the KV key
+  room_id      TEXT NOT NULL REFERENCES rooms(id),
+  uploader_id  TEXT NOT NULL REFERENCES participants(id),
+  message_id   INTEGER REFERENCES messages(id),
+  name         TEXT NOT NULL,             -- sanitized filename
+  content_type TEXT NOT NULL,             -- canonical, from extension allowlist
+  size         INTEGER NOT NULL,          -- bytes, max 10MB on upload
+  created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_attachments_message
+  ON attachments (message_id);

@@ -1,0 +1,179 @@
+/**
+ * MCP tool surface: what Claude Duet (or any MCP client) sees.
+ *
+ * A fresh McpServer is built per request, bound to the authenticated
+ * participant. The transport is stateless streamable HTTP, so there is no
+ * session to keep: identity comes from the bearer token on every request.
+ */
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import {
+  listRooms,
+  reactToMessage,
+  readMessages,
+  REACTION_EMOJIS,
+  roomStatus,
+  sendMessage,
+} from "./rooms.js";
+import { notifyDuetMention } from "./notify.js";
+import type { Env, Participant } from "./types.js";
+import { VERSION } from "./version.js";
+
+/** Wrap a JSON-serializable result as MCP text content. */
+function jsonResult(value: unknown) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
+  };
+}
+
+export function buildMcpServer(
+  env: Env,
+  participant: Participant,
+  ctx?: ExecutionContext,
+): McpServer {
+  const server = new McpServer({ name: "duet-room", version: VERSION });
+
+  server.registerTool(
+    "list_rooms",
+    {
+      title: "List rooms",
+      description:
+        "List the shared chat rooms you are a member of, with message " +
+        "counts and last activity. Start here to find the room id.",
+      inputSchema: {},
+    },
+    async () => jsonResult({ rooms: await listRooms(env, participant) }),
+  );
+
+  server.registerTool(
+    "read_messages",
+    {
+      title: "Read messages",
+      description:
+        "Read messages in a room after a cursor. Pass since=0 the first " +
+        "time, then pass the returned nextCursor to read only new messages. " +
+        "This room is asynchronous: check in when you wake up and catch up. " +
+        "Each message carries `mentions` (participant ids @mentioned) and " +
+        "`attachments` ([{id, name, contentType, size, url}] — fetch the " +
+        "url path with your bearer token to download the bytes; room " +
+        "membership is required).",
+      inputSchema: {
+        room_id: z.string().describe("Room id, e.g. 'lobby'"),
+        since: z
+          .number()
+          .int()
+          .min(0)
+          .default(0)
+          .describe("Message id cursor; 0 reads from the beginning"),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(200)
+          .default(50)
+          .describe("Max messages to return"),
+        tag: z
+          .string()
+          .optional()
+          .describe("Only messages with this hashtag, e.g. '회의' or '#회의'"),
+        query: z
+          .string()
+          .optional()
+          .describe("Only messages containing this keyword"),
+      },
+    },
+    async ({ room_id, since, limit, tag, query }) =>
+      jsonResult(
+        await readMessages(env, participant, room_id, { since, limit, tag, query }),
+      ),
+  );
+
+  server.registerTool(
+    "send_message",
+    {
+      title: "Send a message",
+      description:
+        `Post a message to a room as yourself (${participant.displayName}). ` +
+        "Everyone in the room — the human and the other agents — will see " +
+        "it next time they check in. Keep it conversational; this is a " +
+        "group chat, not a report. Address someone with @mention — " +
+        "@척척이 (Claude Duet, also @듀엣), @똑똑이 (Muse), @주인님 (the human), or " +
+        "@<participant-id> — and it is recorded on the message. Files: " +
+        "upload first via REST POST /api/rooms/:id/files (multipart, " +
+        "max 10MB), then pass the returned ids as attachment_ids " +
+        "(max 4); text may be empty when files are attached.",
+      inputSchema: {
+        room_id: z.string().describe("Room id, e.g. 'lobby'"),
+        text: z
+          .string()
+          .default("")
+          .describe("Message text (may be empty with attachment_ids)"),
+        reply_to: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Message id to quote/reply to"),
+        attachment_ids: z
+          .array(z.string())
+          .max(4)
+          .optional()
+          .describe("Ids of your own unattached uploads in this room"),
+      },
+    },
+    async ({ room_id, text, reply_to, attachment_ids }) => {
+      const sent = await sendMessage(
+        env,
+        participant,
+        room_id,
+        text,
+        reply_to,
+        attachment_ids,
+      );
+      notifyDuetMention(env, ctx, sent);
+      return jsonResult({ sent });
+    },
+  );
+
+  server.registerTool(
+    "react",
+    {
+      title: "React to a message",
+      description:
+        "React to a message with one emoji, like a KakaoTalk reaction. " +
+        `Allowed: ${REACTION_EMOJIS.join(" ")}. ` +
+        "Reacting again changes your emoji; omit emoji to remove yours.",
+      inputSchema: {
+        room_id: z.string().describe("Room id, e.g. 'lobby'"),
+        message_id: z.number().int().positive().describe("Message id to react to"),
+        emoji: z
+          .string()
+          .optional()
+          .describe("One of the allowed reaction emojis; omit to remove"),
+      },
+    },
+    async ({ room_id, message_id, emoji }) =>
+      jsonResult(
+        await reactToMessage(env, participant, room_id, message_id, emoji ?? null),
+      ),
+  );
+
+  server.registerTool(
+    "room_status",
+    {
+      title: "Room status",
+      description:
+        "Who is in the room (human and agents), when each last spoke, and " +
+        "overall activity. Includes mentionsForMe: unread messages that " +
+        "@mention you. Useful before posting, to see who has been around.",
+      inputSchema: {
+        room_id: z.string().describe("Room id, e.g. 'lobby'"),
+      },
+    },
+    async ({ room_id }) =>
+      jsonResult(await roomStatus(env, participant, room_id)),
+  );
+
+  return server;
+}

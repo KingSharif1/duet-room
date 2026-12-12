@@ -1,0 +1,353 @@
+/**
+ * duet-room Worker entry point.
+ *
+ * Routes:
+ *   GET  /                                browser chat UI for the human
+ *   GET  /health                          liveness, no auth
+ *   POST /mcp                             MCP (streamable HTTP), bearer auth
+ *   POST /t/<token>/mcp                   MCP, token-in-URL fallback
+ *   GET  /api/rooms                       REST mirror of the MCP tools,
+ *   GET  /api/rooms/:id/messages          for clients that speak plain HTTP
+ *   POST /api/rooms/:id/messages          (the Muse client in client/)
+ *   GET  /api/rooms/:id/status
+ *   GET  /api/rooms/:id/pulse             NO AUTH: activity metadata only
+ *                                         (counts/last id/sender/mentions/time),
+ *                                         for secret-free watcher scripts
+ *   GET  /api/rooms/:id/tags              hashtag counts in the room
+ *   POST /api/rooms/:id/read              advance my read receipt
+ *   POST /api/rooms/:id/pin               admin: pin notice { message_id }
+ *   DELETE /api/rooms/:id/pin             admin: unpin notice
+ *   POST /api/rooms/:id/messages/:mid/reactions    react { emoji }
+ *   DELETE /api/rooms/:id/messages/:mid/reactions  remove my reaction
+ *   POST /api/rooms/:id/files             upload one file (multipart)
+ *   GET  /api/files/:id                   download (auth + room member)
+ *   (messages GET accepts ?tag= and ?q= filters; POST accepts reply_to
+ *    and attachment_ids from the upload route)
+ *   GET  /api/me                          who am I (id, kind, isAdmin)
+ *   GET  /api/participants                admin only: list participants
+ *   POST /api/participants                admin only: invite (token once)
+ *   DELETE /api/participants/:id          admin only: remove participant
+ *
+ * The MCP and REST surfaces share src/rooms.ts and the same token auth, so
+ * an agent behaves identically whichever door it comes through.
+ */
+
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { authenticate } from "./auth.js";
+import { downloadFile, uploadFile } from "./files.js";
+import { buildMcpServer } from "./mcp.js";
+import { notifyDuetMention } from "./notify.js";
+import {
+  createParticipant,
+  deleteParticipant,
+  listParticipants,
+  requireAdmin,
+} from "./participants.js";
+import {
+  listRooms,
+  listTags,
+  markRead,
+  pinMessage,
+  reactToMessage,
+  readMessages,
+  RoomError,
+  roomPulse,
+  roomStatus,
+  sendMessage,
+} from "./rooms.js";
+import type { Env, Participant } from "./types.js";
+import { VERSION } from "./version.js";
+import { chatPageResponse } from "./web.js";
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body, null, 2), {
+    status,
+    headers: {
+      "content-type": "application/json",
+      // Mobile WebKit heuristically caches GET JSON without this, which
+      // makes polling return stale messages and the chat look frozen.
+      "cache-control": "no-store",
+    },
+  });
+}
+
+function unauthorized(): Response {
+  return json(
+    {
+      error:
+        "Missing or unknown bearer token. Send 'Authorization: Bearer <token>' " +
+        "or use the /t/<token>/mcp URL form.",
+    },
+    401,
+  );
+}
+
+/** Handle one stateless MCP request for an authenticated participant. */
+async function handleMcp(
+  env: Env,
+  participant: Participant,
+  request: Request,
+  ctx: ExecutionContext,
+): Promise<Response> {
+  // No sessionIdGenerator => stateless mode. enableJsonResponse keeps this
+  // request/response only; duet-room tools never push server-initiated
+  // messages (agents poll with cursors instead).
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    enableJsonResponse: true,
+  });
+  const server = buildMcpServer(env, participant, ctx);
+  await server.connect(transport);
+  try {
+    return await transport.handleRequest(request);
+  } finally {
+    await server.close().catch(() => {});
+  }
+}
+
+/** REST mirror of the MCP tools. */
+async function handleApi(
+  env: Env,
+  participant: Participant,
+  request: Request,
+  url: URL,
+  ctx: ExecutionContext,
+): Promise<Response> {
+  const parts = url.pathname.split("/").filter(Boolean); // ['api', 'rooms', ...]
+
+  if (parts.length === 2 && parts[1] === "me" && request.method === "GET") {
+    return json({ participant });
+  }
+
+  if (parts.length === 2 && parts[1] === "participants") {
+    requireAdmin(participant);
+    if (request.method === "GET") {
+      return json({ participants: await listParticipants(env) });
+    }
+    if (request.method === "POST") {
+      const payload = (await request.json().catch(() => null)) as {
+        id?: unknown;
+        display_name?: unknown;
+        kind?: unknown;
+        aliases?: unknown;
+      } | null;
+      if (!payload) {
+        throw new RoomError(
+          'Body must be JSON: { "display_name": "...", "kind": "human" | "agent", "id"?: "slug" }',
+        );
+      }
+      // The plaintext token is returned exactly once, here. Never log it.
+      const created = await createParticipant(env, {
+        id: payload.id,
+        displayName: payload.display_name,
+        kind: payload.kind,
+        aliases: payload.aliases,
+      });
+      return json(created, 201);
+    }
+  }
+
+  if (
+    parts.length === 3 &&
+    parts[1] === "participants" &&
+    request.method === "DELETE"
+  ) {
+    requireAdmin(participant);
+    await deleteParticipant(env, participant, decodeURIComponent(parts[2]));
+    return json({ ok: true });
+  }
+
+  if (parts.length === 2 && parts[1] === "rooms" && request.method === "GET") {
+    return json({ rooms: await listRooms(env, participant) });
+  }
+
+  if (parts.length === 3 && parts[1] === "files" && request.method === "GET") {
+    return downloadFile(env, participant, decodeURIComponent(parts[2]));
+  }
+
+  if (parts.length === 4 && parts[1] === "rooms") {
+    const roomId = decodeURIComponent(parts[2]);
+    const action = parts[3];
+
+    if (action === "messages" && request.method === "GET") {
+      return json(
+        await readMessages(env, participant, roomId, {
+          since: Number(url.searchParams.get("since") ?? 0),
+          limit: Number(url.searchParams.get("limit") ?? 50),
+          tag: url.searchParams.get("tag") ?? undefined,
+          query: url.searchParams.get("q") ?? undefined,
+        }),
+      );
+    }
+    if (action === "messages" && request.method === "POST") {
+      const payload = (await request.json().catch(() => null)) as {
+        text?: unknown;
+        reply_to?: unknown;
+        replyTo?: unknown;
+        attachment_ids?: unknown;
+        attachmentIds?: unknown;
+      } | null;
+      const rawAttachmentIds = payload?.attachment_ids ?? payload?.attachmentIds;
+      const attachmentIds = Array.isArray(rawAttachmentIds)
+        ? rawAttachmentIds.filter(
+            (v): v is string => typeof v === "string" && v.length > 0,
+          )
+        : undefined;
+      if (typeof payload?.text !== "string" && !attachmentIds?.length) {
+        throw new RoomError(
+          'Body must be JSON: { "text": "..." } (text may be empty with attachment_ids)',
+        );
+      }
+      const replyTo = payload?.reply_to ?? payload?.replyTo;
+      const sent = await sendMessage(
+        env,
+        participant,
+        roomId,
+        typeof payload?.text === "string" ? payload.text : "",
+        typeof replyTo === "number" ? replyTo : undefined,
+        attachmentIds,
+      );
+      notifyDuetMention(env, ctx, sent);
+      return json({ sent }, 201);
+    }
+    if (action === "files" && request.method === "POST") {
+      const form = await request.formData().catch(() => null);
+      const file = form?.get("file") as File | string | null | undefined;
+      if (!file || typeof file === "string") {
+        throw new RoomError(
+          'multipart/form-data로 파일 하나를 "file" 필드에 넣어주세요.',
+        );
+      }
+      const uploaded = await uploadFile(env, participant, roomId, file);
+      return json({ file: uploaded }, 201);
+    }
+    if (action === "status" && request.method === "GET") {
+      return json(await roomStatus(env, participant, roomId));
+    }
+    if (action === "tags" && request.method === "GET") {
+      return json({ tags: await listTags(env, participant, roomId) });
+    }
+    if (action === "read" && request.method === "POST") {
+      const payload = (await request.json().catch(() => null)) as {
+        message_id?: unknown;
+        messageId?: unknown;
+      } | null;
+      const messageId = payload?.message_id ?? payload?.messageId;
+      if (typeof messageId !== "number") {
+        throw new RoomError('Body must be JSON: { "message_id": 123 }');
+      }
+      return json(await markRead(env, participant, roomId, messageId));
+    }
+    if (action === "pin" && request.method === "POST") {
+      const payload = (await request.json().catch(() => null)) as {
+        message_id?: unknown;
+        messageId?: unknown;
+      } | null;
+      const messageId = payload?.message_id ?? payload?.messageId;
+      if (typeof messageId !== "number") {
+        throw new RoomError('Body must be JSON: { "message_id": 123 }');
+      }
+      return json(await pinMessage(env, participant, roomId, messageId));
+    }
+    if (action === "pin" && request.method === "DELETE") {
+      return json(await pinMessage(env, participant, roomId, null));
+    }
+  }
+
+  // /api/rooms/:id/messages/:messageId/reactions
+  if (
+    parts.length === 6 &&
+    parts[1] === "rooms" &&
+    parts[3] === "messages" &&
+    parts[5] === "reactions"
+  ) {
+    const roomId = decodeURIComponent(parts[2]);
+    const messageId = Number(parts[4]);
+    if (!Number.isInteger(messageId) || messageId <= 0) {
+      throw new RoomError("Message id must be a positive integer.");
+    }
+    if (request.method === "POST") {
+      const payload = (await request.json().catch(() => null)) as {
+        emoji?: unknown;
+      } | null;
+      if (typeof payload?.emoji !== "string") {
+        throw new RoomError('Body must be JSON: { "emoji": "❤️" }');
+      }
+      return json(
+        await reactToMessage(env, participant, roomId, messageId, payload.emoji),
+      );
+    }
+    if (request.method === "DELETE") {
+      return json(
+        await reactToMessage(env, participant, roomId, messageId, null),
+      );
+    }
+  }
+
+  return json({ error: `No such route: ${request.method} ${url.pathname}` }, 404);
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (
+      url.pathname === "/" &&
+      (request.method === "GET" || request.method === "HEAD")
+    ) {
+      return chatPageResponse(request);
+    }
+
+    if (url.pathname === "/health") {
+      return json({ ok: true, service: "duet-room", version: VERSION });
+    }
+
+    // The one unauthenticated API route: activity metadata only, so a
+    // watcher script that must not hold secrets can detect new messages
+    // and wake an agent only then. Never returns message text.
+    const pulseMatch =
+      request.method === "GET" &&
+      url.pathname.match(/^\/api\/rooms\/([^/]+)\/pulse$/);
+    if (pulseMatch) {
+      try {
+        return json(
+          await roomPulse(env, decodeURIComponent(pulseMatch[1])),
+        );
+      } catch (err) {
+        if (err instanceof RoomError) {
+          return json({ error: err.message }, err.status);
+        }
+        console.error("duet-room error", err);
+        return json({ error: "Internal error" }, 500);
+      }
+    }
+
+    const isMcp =
+      url.pathname === "/mcp" || /^\/t\/[^/]+\/mcp$/.test(url.pathname);
+    const isApi = url.pathname.startsWith("/api/");
+    if (!isMcp && !isApi) {
+      return json(
+        {
+          service: "duet-room",
+          endpoints: ["/", "/health", "/mcp", "/api/rooms"],
+          docs: "See README.md in the duet-room repository.",
+        },
+        404,
+      );
+    }
+
+    const participant = await authenticate(env, request);
+    if (!participant) return unauthorized();
+
+    try {
+      return isMcp
+        ? await handleMcp(env, participant, request, ctx)
+        : await handleApi(env, participant, request, url, ctx);
+    } catch (err) {
+      if (err instanceof RoomError) {
+        return json({ error: err.message }, err.status);
+      }
+      console.error("duet-room error", err);
+      return json({ error: "Internal error" }, 500);
+    }
+  },
+} satisfies ExportedHandler<Env>;
