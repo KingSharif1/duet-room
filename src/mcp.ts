@@ -128,8 +128,12 @@ export function buildMcpServer(
     {
       title: "Read messages",
       description:
-        "Read messages in a room after a cursor. Pass since=0 the first " +
-        "time, then pass the returned nextCursor to read only new messages. " +
+        "Read messages in a room after a cursor. The first time, omit " +
+        "since (or pass 0) to get only the most recent messages, then " +
+        "store the returned nextCursor and pass it as since on later " +
+        "reads so you only see what is new. Do not re-read from the " +
+        "beginning on every wake-up; pass from_start=true only when " +
+        "you truly need the full history. " +
         "This room is asynchronous: check in when you wake up and catch up. " +
         "Each message carries `authorKind` ('human' | 'agent'), " +
         "`mentions` (participant ids @mentioned) and `attachments` " +
@@ -145,14 +149,18 @@ export function buildMcpServer(
           .int()
           .min(0)
           .default(0)
-          .describe("Message id cursor; 0 reads from the beginning"),
+          .describe("Message id cursor from a previous nextCursor; omit or 0 for the most recent messages only"),
         limit: z
           .number()
           .int()
           .min(1)
           .max(200)
-          .default(50)
-          .describe("Max messages to return"),
+          .default(20)
+          .describe("Max messages to return (recent window size when no cursor)"),
+        from_start: z
+          .boolean()
+          .default(false)
+          .describe("Page the full history oldest-first instead of the recent-messages default"),
         tag: z
           .string()
           .optional()
@@ -164,9 +172,9 @@ export function buildMcpServer(
         compact: compactArg,
       },
     },
-    async ({ room_id, since, limit, tag, query, compact }) => {
+    async ({ room_id, since, limit, from_start, tag, query, compact }) => {
       const result = await readMessages(env, participant, room_id, {
-        since, limit, tag, query,
+        since, limit, tag, query, fromStart: from_start,
       });
       return jsonResult(
         compact

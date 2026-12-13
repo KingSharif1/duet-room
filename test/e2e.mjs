@@ -165,7 +165,7 @@ try {
   check("web chat UI is served at /",
     home.status === 200 &&
       (home.headers.get("cache-control") ?? "").includes("no-store") &&
-      homeHtml.includes("v0.11.0") &&
+      homeHtml.includes("v0.11.1") &&
       homeHtml.includes("js-error-banner") &&
       homeHtml.includes("unhandledrejection") &&
       homeHtml.includes("오류: ") &&
@@ -260,7 +260,7 @@ try {
     (home.headers.get("content-security-policy") ?? "").includes("frame-ancestors 'none'") &&
       home.headers.get("x-frame-options") === "DENY");
   const health = await fetch(`${BASE}/health`).then((r) => r.json());
-  check("health reports version 0.11.0", health.ok === true && health.version === "0.11.0");
+  check("health reports version 0.11.1", health.ok === true && health.version === "0.11.1");
 
   console.log("\n--- conversation transcript ---");
 
@@ -1312,7 +1312,7 @@ try {
   check("attached file survives cleanup regardless of age",
     dlAttachedOld.status === 200);
 
-  // 10c. Send guardrails (v0.11.0): per-minute cap + agent streak.
+  // 10c. Send guardrails (v0.11.1): per-minute cap + agent streak.
   // Dev server runs with MESSAGE_RATE_LIMIT_PER_MINUTE=40.
   console.log("\n--- rate limits ---");
   const spamInvite = await rest(TOKENS.user, "/api/participants", {
@@ -1520,6 +1520,31 @@ try {
       setWebhookCall.body.secret_token === webhookSecret &&
       JSON.stringify(setWebhookCall.body.allowed_updates) ===
         JSON.stringify(["callback_query"]));
+
+  // 10d. Recent-by-default reads (v0.11.1): no cursor means the
+  // most recent window, not the whole history; from_start opts in.
+  const recent3 = await rest(TOKENS.user,
+    "/api/rooms/lobby/messages?since=0&limit=3");
+  const oldest3 = await rest(TOKENS.user,
+    "/api/rooms/lobby/messages?since=0&limit=3&from_start=1");
+  check("since=0 returns the most recent messages, chronological",
+    recent3.data.messages.length === 3 &&
+      recent3.data.messages[0].id < recent3.data.messages[2].id &&
+      recent3.data.nextCursor === recent3.data.messages[2].id &&
+      recent3.data.messages[0].id > oldest3.data.messages[2].id);
+  check("from_start=1 pages the full history oldest-first",
+    oldest3.data.messages.length === 3 &&
+      oldest3.data.messages[0].id < oldest3.data.messages[2].id);
+  const mcpRecent = await toolJson2("read_messages", { room_id: "lobby" });
+  check("MCP read with no cursor defaults to recent 20",
+    mcpRecent.messages.length <= 20 &&
+      mcpRecent.nextCursor ===
+        mcpRecent.messages[mcpRecent.messages.length - 1].id &&
+      mcpRecent.nextCursor === recent3.data.nextCursor);
+  const mcpFromStart = await toolJson2("read_messages",
+    { room_id: "lobby", since: 0, limit: 3, from_start: true });
+  check("MCP from_start=true reads oldest first",
+    mcpFromStart.messages[0].id === oldest3.data.messages[0].id);
 
   await duet2.close();
 
