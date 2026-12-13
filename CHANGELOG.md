@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Approval requests are rate-limited per requester: 5 per rolling
+  minute by default (`APPROVAL_RATE_LIMIT_PER_MINUTE`, 0 disables),
+  counted in D1 like the message guardrails. Every request pings
+  the human on Telegram, so a runaway agent can no longer flood
+  the button messages; over-cap requests get 429 and send nothing.
+
 ## v0.11.2 — compact quote previews, clearer read docs
 
 - Compact MCP messages now quote replies as an 80-character
