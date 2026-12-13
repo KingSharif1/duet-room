@@ -166,7 +166,7 @@ try {
   check("web chat UI is served at /",
     home.status === 200 &&
       (home.headers.get("cache-control") ?? "").includes("no-store") &&
-      homeHtml.includes("v0.11.2") &&
+      homeHtml.includes("v0.11.3") &&
       homeHtml.includes("js-error-banner") &&
       homeHtml.includes("unhandledrejection") &&
       homeHtml.includes("오류: ") &&
@@ -261,7 +261,7 @@ try {
     (home.headers.get("content-security-policy") ?? "").includes("frame-ancestors 'none'") &&
       home.headers.get("x-frame-options") === "DENY");
   const health = await fetch(`${BASE}/health`).then((r) => r.json());
-  check("health reports version 0.11.2", health.ok === true && health.version === "0.11.2");
+  check("health reports version 0.11.3", health.ok === true && health.version === "0.11.3");
 
   console.log("\n--- conversation transcript ---");
 
