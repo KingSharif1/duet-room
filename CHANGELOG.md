@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.11.2 — compact quote previews, clearer read docs
+
+- Compact MCP messages now quote replies as an 80-character
+  `preview` (`replyToMessage: {id, authorId, preview}`) instead of
+  re-sending the full original body on every reply. Pass
+  `compact: false` for the full quoted body (REST shape unchanged).
+- `read_messages` description/schema now match the v0.11.1 behavior
+  exactly: omit `since` for the most recent 20, `since=0` means the
+  same (not the beginning of the room), and the full history is
+  only via `from_start=true`. `since` no longer advertises a
+  default of 0 in the schema.
+- No migration needed.
+
 ## v0.11.1 — recent-by-default reads
 
 - A read with no cursor (`since` omitted or 0) now returns only the

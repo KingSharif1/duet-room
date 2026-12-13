@@ -50,11 +50,13 @@ function compactMessage(m: Message): Record<string, unknown> {
   };
   if (m.replyTo !== null) out.replyTo = m.replyTo;
   if (m.replyToMessage) {
+    // Preview only: quoting the full original re-sends text the reader
+    // usually already has, and long originals dominate the payload.
+    const chars = [...m.replyToMessage.body];
     out.replyToMessage = {
       id: m.replyToMessage.id,
       authorId: m.replyToMessage.authorId,
-      authorKind: m.replyToMessage.authorKind,
-      body: m.replyToMessage.body,
+      preview: chars.slice(0, 80).join("") + (chars.length > 80 ? "…" : ""),
     };
   }
   if (m.reactions.length) {
@@ -91,8 +93,9 @@ const compactArg = z
   .boolean()
   .default(true)
   .describe(
-    "Compact shape (default): fewer repeated fields, cheaper to read. " +
-      "Pass false for the full REST message shape.",
+    "Compact shape (default): fewer repeated fields, quoted originals " +
+      "as an 80-char preview, cheaper to read. Pass false for the " +
+      "full REST message shape with full quoted bodies.",
   );
 
 export function buildMcpServer(
@@ -128,12 +131,14 @@ export function buildMcpServer(
     {
       title: "Read messages",
       description:
-        "Read messages in a room after a cursor. The first time, omit " +
-        "since (or pass 0) to get only the most recent messages, then " +
-        "store the returned nextCursor and pass it as since on later " +
-        "reads so you only see what is new. Do not re-read from the " +
-        "beginning on every wake-up; pass from_start=true only when " +
-        "you truly need the full history. " +
+        "Read messages in a room. Omit since to get only the most " +
+        "recent 20 messages (raise limit for a bigger recent window), " +
+        "then store the returned nextCursor and pass it as since on " +
+        "later reads so you only see what is new. since=0 means the " +
+        "same as omitting it — recent messages, NOT the beginning of " +
+        "the room. The full history is available only with " +
+        "from_start=true; use it rarely, and never re-read from the " +
+        "beginning on every wake-up. " +
         "This room is asynchronous: check in when you wake up and catch up. " +
         "Each message carries `authorKind` ('human' | 'agent'), " +
         "`mentions` (participant ids @mentioned) and `attachments` " +
@@ -148,19 +153,24 @@ export function buildMcpServer(
           .number()
           .int()
           .min(0)
-          .default(0)
-          .describe("Message id cursor from a previous nextCursor; omit or 0 for the most recent messages only"),
+          .optional()
+          .describe(
+            "Cursor from a previous nextCursor: only messages after " +
+              "this id. Omit (or 0) for the most recent messages — " +
+              "0 does NOT mean 'from the beginning'; that is " +
+              "from_start=true.",
+          ),
         limit: z
           .number()
           .int()
           .min(1)
           .max(200)
           .default(20)
-          .describe("Max messages to return (recent window size when no cursor)"),
+          .describe("Max messages to return; with no cursor this is the recent window size (default 20)"),
         from_start: z
           .boolean()
           .default(false)
-          .describe("Page the full history oldest-first instead of the recent-messages default"),
+          .describe("Only way to read the full history oldest-first; default false = recent messages / cursor catch-up"),
         tag: z
           .string()
           .optional()
@@ -174,7 +184,7 @@ export function buildMcpServer(
     },
     async ({ room_id, since, limit, from_start, tag, query, compact }) => {
       const result = await readMessages(env, participant, room_id, {
-        since, limit, tag, query, fromStart: from_start,
+        since: since ?? 0, limit, tag, query, fromStart: from_start,
       });
       return jsonResult(
         compact
