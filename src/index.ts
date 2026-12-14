@@ -7,6 +7,9 @@
  *   POST /mcp                             MCP (streamable HTTP), bearer auth
  *   POST /t/<token>/mcp                   MCP, token-in-URL fallback
  *   GET  /api/rooms                       REST mirror of the MCP tools,
+ *   POST /api/rooms                       admin: create room { name, id?, member_ids? }
+ *   POST /api/rooms/:id/members           admin: add member { participant_id }
+ *   DELETE /api/rooms/:id/members/:pid    admin: remove from this room
  *   GET  /api/rooms/:id/messages          for clients that speak plain HTTP
  *   POST /api/rooms/:id/messages          (the Muse client in client/)
  *   GET  /api/rooms/:id/status
@@ -74,12 +77,15 @@ import {
   updateParticipant,
 } from "./participants.js";
 import {
+  addRoomMember,
+  createRoom,
   listRooms,
   listTags,
   markRead,
   pinMessage,
   reactToMessage,
   readMessages,
+  removeRoomMember,
   RoomError,
   roomPulse,
   roomStatus,
@@ -278,6 +284,7 @@ async function handleApi(
         kind?: unknown;
         aliases?: unknown;
         expires_in_days?: unknown;
+        room_ids?: unknown;
       } | null;
       if (!payload) {
         throw new RoomError(
@@ -291,6 +298,7 @@ async function handleApi(
         kind: payload.kind,
         aliases: payload.aliases,
         tokenExpiresInDays: payload.expires_in_days,
+        roomIds: payload.room_ids,
       });
       return json(created, 201);
     }
@@ -355,6 +363,62 @@ async function handleApi(
 
   if (parts.length === 2 && parts[1] === "rooms" && request.method === "GET") {
     return json({ rooms: await listRooms(env, participant) });
+  }
+
+  if (parts.length === 2 && parts[1] === "rooms" && request.method === "POST") {
+    const payload = (await readJsonBody(request)) as {
+      id?: unknown;
+      name?: unknown;
+      member_ids?: unknown;
+      memberIds?: unknown;
+    } | null;
+    if (!payload || typeof payload.name !== "string") {
+      throw new RoomError(
+        'Body must be JSON: { "name": "...", "id"?: "slug", "member_ids"?: ["..."] }',
+      );
+    }
+    const room = await createRoom(env, participant, {
+      id: payload.id,
+      name: payload.name,
+      memberIds: payload.member_ids ?? payload.memberIds,
+    });
+    return json({ room }, 201);
+  }
+
+  if (
+    parts.length === 4 &&
+    parts[1] === "rooms" &&
+    parts[3] === "members" &&
+    request.method === "POST"
+  ) {
+    const payload = (await readJsonBody(request)) as {
+      participant_id?: unknown;
+      participantId?: unknown;
+    } | null;
+    return json(
+      await addRoomMember(
+        env,
+        participant,
+        decodeURIComponent(parts[2]),
+        payload?.participant_id ?? payload?.participantId,
+      ),
+    );
+  }
+
+  if (
+    parts.length === 5 &&
+    parts[1] === "rooms" &&
+    parts[3] === "members" &&
+    request.method === "DELETE"
+  ) {
+    return json(
+      await removeRoomMember(
+        env,
+        participant,
+        decodeURIComponent(parts[2]),
+        decodeURIComponent(parts[4]),
+      ),
+    );
   }
 
   if (

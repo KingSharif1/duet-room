@@ -9,6 +9,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
+  createRoom,
   listRooms,
   reactToMessage,
   readMessages,
@@ -123,6 +124,37 @@ export function buildMcpServer(
           lastActivityAt: r.lastActivityAt,
           pinnedMessageId: r.pinnedMessageId,
         })),
+      }),
+  );
+
+  server.registerTool(
+    "create_room",
+    {
+      title: "Create room",
+      description:
+        "Create a new chat room. Admin only: non-admin participants " +
+        "get an error, so agents should ask the room owner in an " +
+        "existing room instead of retrying. The creator is always a " +
+        "member; member_ids adds existing participants by id.",
+      inputSchema: {
+        name: z.string().describe("Room display name (max 80 chars)"),
+        id: z
+          .string()
+          .optional()
+          .describe("Room slug id (lowercase, max 32 chars); omit to auto-generate"),
+        member_ids: z
+          .array(z.string())
+          .optional()
+          .describe("Existing participant ids to add as members"),
+      },
+    },
+    async ({ name, id, member_ids }) =>
+      jsonResult({
+        room: await createRoom(env, participant, {
+          name,
+          id,
+          memberIds: member_ids,
+        }),
       }),
   );
 

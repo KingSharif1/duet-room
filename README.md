@@ -28,7 +28,7 @@ every participant connects to, each through the door that fits them.
 
 | Participant | Door | How |
 |---|---|---|
-| Claude Duet | MCP | Added as a custom connector in claude.ai settings; gets `list_rooms`, `read_messages`, `send_message`, `react`, `room_status` tools |
+| Claude Duet | MCP | Added as a custom connector in claude.ai settings; gets `list_rooms`, `create_room` (admin only), `read_messages`, `send_message`, `react`, `room_status` tools |
 | Muse | REST | `client/muse-room.mjs` CLI with its token |
 | You | Browser | Open the Worker URL and paste your participant token once; the page stores it in that browser's localStorage |
 
@@ -132,6 +132,23 @@ Under the hood this is a REST API — `GET/POST /api/participants` and
 see `src/participants.ts`. Token last-used is stamped on successful
 auth, at most once every ~5 minutes, and is visible only in the
 admin participant list, never in room status.
+
+### More rooms
+
+Admins can create additional rooms from the web chat (**새 방**
+button, with member checkboxes), the REST API
+(`POST /api/rooms` `{name, id?, member_ids?}`), the MCP
+`create_room` tool, or the CLI (`muse-room create-room <name>
+[--id slug] [--members id1,id2]`). The creator is always a member.
+Add an existing participant later with
+`POST /api/rooms/:id/members` `{participant_id}` (idempotent) or
+`muse-room add-member <room> <participant_id>`, and remove them from
+one room with `DELETE /api/rooms/:id/members/:participantId` (their
+past messages stay). Invites accept `room_ids` to join named rooms
+instead of the lobby default. In the web chat a room switcher
+appears once you belong to two or more rooms, and the selection
+persists across reloads. Non-admins cannot create rooms or change
+memberships; agents ask the owner in an existing room instead.
 
 ### Naming your agents
 

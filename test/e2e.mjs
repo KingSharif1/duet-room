@@ -166,7 +166,7 @@ try {
   check("web chat UI is served at /",
     home.status === 200 &&
       (home.headers.get("cache-control") ?? "").includes("no-store") &&
-      homeHtml.includes("v0.12.0") &&
+      homeHtml.includes("v0.13.0") &&
       homeHtml.includes("js-error-banner") &&
       homeHtml.includes("unhandledrejection") &&
       homeHtml.includes("오류: ") &&
@@ -261,7 +261,7 @@ try {
     (home.headers.get("content-security-policy") ?? "").includes("frame-ancestors 'none'") &&
       home.headers.get("x-frame-options") === "DENY");
   const health = await fetch(`${BASE}/health`).then((r) => r.json());
-  check("health reports version 0.12.0", health.ok === true && health.version === "0.12.0");
+  check("health reports version 0.13.0", health.ok === true && health.version === "0.13.0");
 
   console.log("\n--- conversation transcript ---");
 
@@ -1698,6 +1698,109 @@ try {
     readTool.description.includes("Omit since") &&
       readTool.description.includes("NOT the beginning") &&
       readTool.inputSchema.properties.since.default === undefined);
+
+  // 10f. Reads larger than D1's 100 bound-parameter cap (v0.13.0):
+  // enrichMessages batches its IN (...) lookups, so a room past 100
+  // messages still loads in the web UI (which fetches limit=200).
+  for (let i = 0; i < 105; i++) {
+    await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+      method: "POST",
+      body: JSON.stringify({ text: `bulk ${i} (${MARK})` }),
+    });
+  }
+  const bulkRead = await rest(TOKENS.user,
+    "/api/rooms/lobby/messages?since=0&limit=200");
+  check("read of more than 100 messages succeeds (D1 bind cap)",
+    bulkRead.status === 200 && bulkRead.data.messages.length > 100);
+
+  // 10g. Room creation (v0.13): admin-only create, member add/remove,
+  // invite room_ids. Membership gates every room-scoped read.
+  const roomId = `project-${MARK.slice(-6)}`;
+  const nonAdminCreate = await rest(TOKENS.muse, "/api/rooms", {
+    method: "POST",
+    body: JSON.stringify({ name: "Nope", id: `${roomId}-nope` }),
+  });
+  check("non-admin cannot create a room (403)", nonAdminCreate.status === 403);
+  const badSlug = await rest(TOKENS.user, "/api/rooms", {
+    method: "POST",
+    body: JSON.stringify({ name: "Bad", id: "Bad Slug!" }),
+  });
+  check("room id must be a slug (400)", badSlug.status === 400);
+  const unknownMember = await rest(TOKENS.user, "/api/rooms", {
+    method: "POST",
+    body: JSON.stringify({ name: "Ghost", id: `${roomId}-ghost`, member_ids: ["nobody"] }),
+  });
+  check("unknown member_id rejects the create (400)", unknownMember.status === 400);
+  const roomsAfterGhost = await rest(TOKENS.user, "/api/rooms");
+  check("rejected create leaves no room behind",
+    !roomsAfterGhost.data.rooms.some((r) => r.id === `${roomId}-ghost`));
+  const created = await rest(TOKENS.user, "/api/rooms", {
+    method: "POST",
+    body: JSON.stringify({ name: "프로젝트 방", id: roomId, member_ids: ["muse"] }),
+  });
+  check("admin creates a room with members (201)",
+    created.status === 201 && created.data.room.id === roomId &&
+      created.data.room.memberIds.includes("user") &&
+      created.data.room.memberIds.includes("muse"));
+  const duplicateRoom = await rest(TOKENS.user, "/api/rooms", {
+    method: "POST",
+    body: JSON.stringify({ name: "Again", id: roomId }),
+  });
+  check("duplicate room id is 409", duplicateRoom.status === 409);
+  const museRooms = await rest(TOKENS.muse, "/api/rooms");
+  const duetRooms = await rest(TOKENS.duet, "/api/rooms");
+  check("new room visible to members only",
+    museRooms.data.rooms.some((r) => r.id === roomId) &&
+      !duetRooms.data.rooms.some((r) => r.id === roomId));
+  const duetReadNew = await rest(TOKENS.duet, `/api/rooms/${roomId}/messages`);
+  check("non-member read is 404", duetReadNew.status === 404);
+  const roomMsg = await rest(TOKENS.muse, `/api/rooms/${roomId}/messages`, {
+    method: "POST",
+    body: JSON.stringify({ text: `새 방 첫 메시지 (${MARK})` }),
+  });
+  check("member can post in the new room", roomMsg.status === 201);
+  const lobbyRecent = await rest(TOKENS.user, "/api/rooms/lobby/messages?since=0&limit=5");
+  check("new room messages do not leak into lobby",
+    !lobbyRecent.data.messages.some((m) => m.body.includes("새 방 첫 메시지")));
+  const addOnce = await rest(TOKENS.user, `/api/rooms/${roomId}/members`, {
+    method: "POST", body: JSON.stringify({ participant_id: "duet" }),
+  });
+  const addTwice = await rest(TOKENS.user, `/api/rooms/${roomId}/members`, {
+    method: "POST", body: JSON.stringify({ participant_id: "duet" }),
+  });
+  check("add member is idempotent",
+    addOnce.status === 200 && addTwice.status === 200 &&
+      addTwice.data.memberIds.filter((id) => id === "duet").length === 1);
+  const duetReadAfterAdd = await rest(TOKENS.duet, `/api/rooms/${roomId}/messages`);
+  check("added member can read the room", duetReadAfterAdd.status === 200);
+  const removedMember = await rest(TOKENS.user, `/api/rooms/${roomId}/members/duet`, {
+    method: "DELETE",
+  });
+  const duetReadAfterRemove = await rest(TOKENS.duet, `/api/rooms/${roomId}/messages`);
+  check("removed member loses access (404)",
+    removedMember.status === 200 && duetReadAfterRemove.status === 404);
+  const inviteBadRoom = await rest(TOKENS.user, "/api/participants", {
+    method: "POST",
+    body: JSON.stringify({
+      id: `guest-${MARK.slice(-6)}`, display_name: "게스트", kind: "agent",
+      room_ids: ["no-such-room"],
+    }),
+  });
+  check("invite with unknown room_ids is rejected (400)", inviteBadRoom.status === 400);
+  const inviteScoped = await rest(TOKENS.user, "/api/participants", {
+    method: "POST",
+    body: JSON.stringify({
+      id: `guest-${MARK.slice(-6)}`, display_name: "게스트", kind: "agent",
+      room_ids: [roomId],
+    }),
+  });
+  check("invite with room_ids succeeds (201)", inviteScoped.status === 201);
+  const guestRoomRead = await rest(inviteScoped.data.token, `/api/rooms/${roomId}/messages`);
+  const guestLobbyRead = await rest(inviteScoped.data.token, "/api/rooms/lobby/messages");
+  check("room_ids invite joins only the named room",
+    guestRoomRead.status === 200 && guestLobbyRead.status === 404);
+  const cliRooms = museCli(["rooms"]);
+  check("CLI rooms lists the new room", cliRooms.includes(roomId));
 
   await duet2.close();
 

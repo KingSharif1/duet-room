@@ -177,10 +177,29 @@ export interface CreateParticipantInput {
   aliases?: unknown;
   /** Token lifetime in days; omitted/null = never expires. */
   tokenExpiresInDays?: unknown;
+  /** Rooms to join on invite; omitted = lobby only. */
+  roomIds?: unknown;
+}
+
+function normalizeRoomIds(input: unknown): string[] {
+  if (input === undefined || input === null) return [DEFAULT_ROOM_ID];
+  if (!Array.isArray(input) || input.length === 0 || input.length > 50) {
+    throw new RoomError("room_ids must be a non-empty array of at most 50 room ids.");
+  }
+  const ids: string[] = [];
+  for (const raw of input) {
+    if (typeof raw !== "string" || !raw.trim()) {
+      throw new RoomError("each room id must be a non-empty string.");
+    }
+    const id = raw.trim();
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids;
 }
 
 /**
- * Create a participant, add them to the lobby, and return their token.
+ * Create a participant, add them to the lobby (or room_ids), and
+ * return their token.
  * The plaintext token exists only in this return value; callers must not
  * log it.
  */
@@ -204,6 +223,13 @@ export async function createParticipant(
   const kind = input.kind;
   const aliases = normalizeAliases(input.aliases);
   const expiresInDays = normalizeExpiresInDays(input.tokenExpiresInDays);
+  const roomIds = normalizeRoomIds(input.roomIds);
+  for (const roomId of roomIds) {
+    const room = await env.DB.prepare("SELECT id FROM rooms WHERE id = ?")
+      .bind(roomId)
+      .first<{ id: string }>();
+    if (!room) throw new RoomError(`Room '${roomId}' not found.`);
+  }
 
   let id: string;
   if (input.id === undefined || input.id === null || input.id === "") {
@@ -247,9 +273,11 @@ export async function createParticipant(
         expiresInDays,
         expiresInDays,
       ),
-      env.DB.prepare(
-        `INSERT INTO room_members (room_id, participant_id) VALUES (?, ?)`,
-      ).bind(DEFAULT_ROOM_ID, id),
+      ...roomIds.map((roomId) =>
+        env.DB.prepare(
+          `INSERT INTO room_members (room_id, participant_id) VALUES (?, ?)`,
+        ).bind(roomId, id),
+      ),
     ]);
   } catch (err) {
     // Lost a race on the primary key / token hash uniqueness.

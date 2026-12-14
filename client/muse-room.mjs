@@ -16,6 +16,8 @@
  *   muse-room status [room]
  *   muse-room read [room] [--since <cursor>] [--limit <n>]
  *   muse-room send [room] <text...>
+ *   muse-room create-room <name> [--id slug] [--members id1,id2]  (admin)
+ *   muse-room add-member <room> <participant_id>                  (admin)
  *
  * `read` prints messages and, on the last line, `cursor: <n>` — store that
  * number and pass it back with --since to read only what's new.
@@ -112,9 +114,32 @@ try {
       { method: "POST", body: JSON.stringify({ text }) },
     );
     console.log(formatMessage(sent));
+  } else if (command === "create-room") {
+    const name = args.find((a) => !a.startsWith("--"));
+    if (!name) throw new Error("Usage: muse-room create-room <name> [--id slug] [--members id1,id2]");
+    const members = valueAfter(args, "--members");
+    const { room } = await api("/api/rooms", {
+      method: "POST",
+      body: JSON.stringify({
+        name,
+        id: valueAfter(args, "--id"),
+        member_ids: members ? members.split(",").map((v) => v.trim()).filter(Boolean) : undefined,
+      }),
+    });
+    console.log(`${room.id}\t${room.name}\tmembers: ${room.memberIds.join(", ")}`);
+  } else if (command === "add-member") {
+    const [room, participantId] = args;
+    if (!room || !participantId) {
+      throw new Error("Usage: muse-room add-member <room> <participant_id>");
+    }
+    const result = await api(
+      `/api/rooms/${encodeURIComponent(room)}/members`,
+      { method: "POST", body: JSON.stringify({ participant_id: participantId }) },
+    );
+    console.log(`${result.roomId}\tmembers: ${result.memberIds.join(", ")}`);
   } else {
     console.error(
-      "Usage: muse-room rooms | status [room] | read [room] [--since N] [--limit N] [--from-start] | send [room] <text...>",
+      "Usage: muse-room rooms | status [room] | read [room] [--since N] [--limit N] [--from-start] | send [room] <text...> | create-room <name> [--id slug] [--members id1,id2] | add-member <room> <participant_id>",
     );
     process.exit(2);
   }

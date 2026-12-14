@@ -474,6 +474,15 @@ const CHAT_PAGE = `<!doctype html>
       width: 100%; margin-top: 8px; background: none; color: var(--muted);
       font-size: 13px; text-decoration: underline; min-height: 32px;
     }
+    #room-select { max-width: 150px; border: 1px solid #cbd5df; border-radius: 999px;
+      padding: 7px 9px; font: inherit; font-size: 13px; background: #fff; }
+    #room-panel { margin: 12px 16px 0; padding: 14px; border: 1px solid var(--line);
+      border-radius: 16px; background: #fff; }
+    #room-panel h2 { margin: 0 0 10px; font-size: 16px; }
+    .room-member-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+    .room-member-list label { display: inline-flex; gap: 5px; align-items: center;
+      border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px; font-size: 14px; }
+    #room-error { min-height: 20px; margin-top: 9px; color: var(--danger); font-size: 14px; }
     #invite-form { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
     #invite-form h3 { margin: 0 0 10px; font-size: 15px; }
     .invite-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
@@ -511,8 +520,10 @@ const CHAT_PAGE = `<!doctype html>
     <header>
       <div class="titles">
         <h1>듀엣방 <span class="app-version">v${VERSION}</span></h1>
-        <div class="subtitle">로비 · 주인님, 똑똑이, 척척이</div>
+        <div class="subtitle" id="room-subtitle">로비</div>
       </div>
+      <select id="room-select" aria-label="방 선택" hidden></select>
+      <button id="room-new-toggle" class="ghost header-btn" type="button" hidden>새 방</button>
       <button id="search-toggle" class="ghost header-btn" type="button">검색</button>
       <button id="tags-toggle" class="ghost header-btn" type="button"># 태그</button>
       <button id="admin-toggle" class="ghost header-btn" type="button" hidden>참여자 관리</button>
@@ -539,6 +550,25 @@ const CHAT_PAGE = `<!doctype html>
       <h2># 해시태그</h2>
       <p class="hint">메시지에 #태그를 붙이면 여기 모여요. 태그를 누르면 그 태그 메시지만 보여줘요.</p>
       <div id="tag-list" class="tag-list"></div>
+    </section>
+    <section id="room-panel" hidden aria-label="새 방 만들기">
+      <h2>새 방 만들기</h2>
+      <form id="room-form">
+        <div class="invite-grid">
+          <div>
+            <label for="room-name">방 이름</label>
+            <input id="room-name" type="text" maxlength="80" placeholder="예: 프로젝트 방" autocomplete="off">
+          </div>
+          <div>
+            <label for="room-id">아이디 (선택)</label>
+            <input id="room-id" type="text" maxlength="32" placeholder="비우면 자동으로 만들어요" autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+        <p class="hint">함께 들어갈 참여자를 골라주세요. 만든 사람은 자동으로 들어가요.</p>
+        <div id="room-member-list" class="room-member-list"></div>
+        <button id="room-submit" class="primary" type="submit">방 만들기</button>
+        <div id="room-error" role="alert"></div>
+      </form>
     </section>
     <section id="admin-panel" hidden aria-label="참여자 관리">
       <h2>참여자 관리</h2>
@@ -663,7 +693,12 @@ const CHAT_PAGE = `<!doctype html>
   <script>
     (function () {
       "use strict";
+      var ROOM_STORAGE_KEY = "duet-room-selected-room";
       var ROOM_ID = "lobby";
+      try {
+        ROOM_ID = localStorage.getItem(ROOM_STORAGE_KEY) || "lobby";
+      } catch (error) { /* keep lobby */ }
+      var myRooms = []; // rooms I belong to, from GET /api/rooms
       var STORAGE_KEY = "duet-room-token";
       var POLL_MS = 5000;
       var REACTION_EMOJIS = ["❤️", "👍", "😂", "😮", "😢"];
@@ -753,6 +788,11 @@ const CHAT_PAGE = `<!doctype html>
       var imageSizeCache = {}; // attachment id -> {w,h} natural size
       var lastRenderSignature = null; // skip poll rebuilds when unchanged
       var adminToggleEl = el("admin-toggle"), adminPanelEl = el("admin-panel");
+      var roomSelectEl = el("room-select"), roomNewToggleEl = el("room-new-toggle");
+      var roomPanelEl = el("room-panel"), roomFormEl = el("room-form");
+      var roomNameEl = el("room-name"), roomIdEl = el("room-id");
+      var roomMemberListEl = el("room-member-list"), roomErrorEl = el("room-error");
+      var roomSubmitEl = el("room-submit"), roomSubtitleEl = el("room-subtitle");
       var participantListEl = el("participant-list");
       var inviteFormEl = el("invite-form"), inviteNameEl = el("invite-name");
       var inviteKindEl = el("invite-kind"), inviteIdEl = el("invite-id");
@@ -2238,7 +2278,8 @@ const CHAT_PAGE = `<!doctype html>
       function updateAdminVisibility() {
         var isAdmin = !!me && !!me.isAdmin;
         adminToggleEl.hidden = !isAdmin;
-        if (!isAdmin) adminPanelEl.hidden = true;
+        roomNewToggleEl.hidden = !isAdmin;
+        if (!isAdmin) { adminPanelEl.hidden = true; roomPanelEl.hidden = true; }
       }
 
       function badge(text, className) {
@@ -2554,6 +2595,127 @@ const CHAT_PAGE = `<!doctype html>
         }
       });
 
+      // --- rooms: switcher + create (admin) ------------------------------
+      function resetRoomState() {
+        messages = [];
+        allMessages = [];
+        syncCursor = 0;
+        cacheReady = false;
+        pinnedMessage = null;
+        filter = null;
+        setReplyTo(null);
+        renderMessages(false);
+      }
+
+      function renderRoomSelect() {
+        roomSelectEl.innerHTML = "";
+        myRooms.forEach(function (room) {
+          var option = document.createElement("option");
+          option.value = room.id;
+          option.textContent = room.name;
+          roomSelectEl.appendChild(option);
+        });
+        roomSelectEl.value = ROOM_ID;
+        roomSelectEl.hidden = myRooms.length < 2;
+        var current = myRooms.filter(function (r) { return r.id === ROOM_ID; })[0];
+        if (current) roomSubtitleEl.textContent = current.name;
+      }
+
+      async function loadRooms() {
+        try {
+          var data = await api("/api/rooms");
+          myRooms = Array.isArray(data.rooms) ? data.rooms : [];
+        } catch (error) {
+          if (error && error.status === 401) handleAuthFailure();
+          return;
+        }
+        if (myRooms.length && !myRooms.some(function (r) { return r.id === ROOM_ID; })) {
+          ROOM_ID = myRooms[0].id;
+          try { localStorage.setItem(ROOM_STORAGE_KEY, ROOM_ID); } catch (e) {}
+          resetRoomState();
+        }
+        renderRoomSelect();
+      }
+
+      function switchRoom(roomId) {
+        if (!roomId || roomId === ROOM_ID) return;
+        ROOM_ID = roomId;
+        try { localStorage.setItem(ROOM_STORAGE_KEY, ROOM_ID); } catch (e) {}
+        resetRoomState();
+        renderRoomSelect();
+        refresh(true);
+      }
+
+      roomSelectEl.addEventListener("change", function () {
+        switchRoom(roomSelectEl.value);
+      });
+
+      async function loadRoomMemberChoices() {
+        roomMemberListEl.innerHTML = "";
+        var data = await api("/api/participants");
+        var list = Array.isArray(data.participants) ? data.participants : [];
+        list.forEach(function (participant) {
+          if (me && participant.id === me.id) return;
+          var label = document.createElement("label");
+          var checkbox = document.createElement("input");
+          checkbox.type = "checkbox";
+          checkbox.value = participant.id;
+          label.appendChild(checkbox);
+          label.appendChild(document.createTextNode(participant.displayName));
+          roomMemberListEl.appendChild(label);
+        });
+      }
+
+      roomNewToggleEl.addEventListener("click", async function () {
+        roomPanelEl.hidden = !roomPanelEl.hidden;
+        if (!roomPanelEl.hidden) {
+          roomErrorEl.textContent = "";
+          try { await loadRoomMemberChoices(); }
+          catch (error) {
+            if (error && error.status === 401) handleAuthFailure();
+            else roomErrorEl.textContent = "참여자 목록을 불러오지 못했어요.";
+          }
+          roomNameEl.focus();
+        }
+      });
+
+      roomFormEl.addEventListener("submit", async function (event) {
+        event.preventDefault();
+        var name = roomNameEl.value.trim();
+        if (!name) { roomNameEl.focus(); return; }
+        var memberIds = [];
+        roomMemberListEl.querySelectorAll("input[type=checkbox]:checked")
+          .forEach(function (box) { memberIds.push(box.value); });
+        roomSubmitEl.disabled = true;
+        roomErrorEl.textContent = "";
+        try {
+          var data = await api("/api/rooms", {
+            method: "POST",
+            body: JSON.stringify({
+              name: name,
+              id: roomIdEl.value.trim() || undefined,
+              member_ids: memberIds
+            })
+          });
+          roomNameEl.value = "";
+          roomIdEl.value = "";
+          roomPanelEl.hidden = true;
+          await loadRooms();
+          switchRoom(data.room.id);
+        } catch (error) {
+          if (error && error.status === 401) handleAuthFailure();
+          else if (error && error.status === 409) {
+            roomErrorEl.textContent = "이미 사용 중인 방 아이디예요. 다른 아이디를 입력해 주세요.";
+          } else if (error && error.status === 400) {
+            roomErrorEl.textContent = "입력을 확인해 주세요. 아이디는 영문 소문자로 시작하는 소문자·숫자·하이픈만 쓸 수 있어요.";
+          } else {
+            roomErrorEl.textContent = "방을 만들지 못했어요. 다시 시도해 주세요.";
+          }
+        } finally {
+          roomSubmitEl.disabled = false;
+        }
+      });
+
       // --- login / entry ---------------------------------------------------
       async function enterRoom() {
         hideLogin();
@@ -2561,6 +2723,7 @@ const CHAT_PAGE = `<!doctype html>
           showLogin("");
           return;
         }
+        await loadRooms();
         await refresh(true);
         if (token) startPolling();
       }

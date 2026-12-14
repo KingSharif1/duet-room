@@ -224,6 +224,206 @@ export async function listRooms(
   }));
 }
 
+
+
+const ROOM_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
+const MAX_ROOM_NAME_CHARS = 80;
+
+export interface CreateRoomInput {
+  id?: unknown;
+  name?: unknown;
+  memberIds?: unknown;
+}
+
+function generateRoomId(): string {
+  const suffix = [...crypto.getRandomValues(new Uint8Array(4))]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `room-${suffix}`;
+}
+
+function normalizeMemberIds(input: unknown): string[] {
+  if (input === undefined || input === null) return [];
+  if (!Array.isArray(input) || input.length > 50) {
+    throw new RoomError("member_ids must be an array of at most 50 participant ids.");
+  }
+  const ids: string[] = [];
+  for (const raw of input) {
+    if (typeof raw !== "string" || !raw.trim()) {
+      throw new RoomError("each member id must be a non-empty string.");
+    }
+    const id = raw.trim();
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+async function requireParticipantsExist(
+  env: Env,
+  ids: string[],
+): Promise<void> {
+  for (const id of ids) {
+    const row = await env.DB.prepare(
+      "SELECT id FROM participants WHERE id = ? AND deleted_at IS NULL",
+    )
+      .bind(id)
+      .first<{ id: string }>();
+    if (!row) throw new RoomError(`Participant '${id}' not found.`);
+  }
+}
+
+/**
+ * Create a room (admin only). The creator is always a member;
+ * member_ids adds existing participants. Unknown member ids reject
+ * the whole create so a room never half-exists.
+ */
+export async function createRoom(
+  env: Env,
+  admin: Participant,
+  input: CreateRoomInput,
+): Promise<Room & { memberIds: string[] }> {
+  if (!admin.isAdmin) {
+    throw new RoomError("Only an admin can create rooms.", 403);
+  }
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  if (!name) throw new RoomError("name must not be empty.");
+  if (name.length > MAX_ROOM_NAME_CHARS) {
+    throw new RoomError(
+      `name is ${name.length} chars; limit is ${MAX_ROOM_NAME_CHARS}.`,
+    );
+  }
+  let id: string;
+  if (input.id === undefined || input.id === null || input.id === "") {
+    id = generateRoomId();
+  } else if (typeof input.id === "string" && ROOM_ID_PATTERN.test(input.id)) {
+    id = input.id;
+  } else {
+    throw new RoomError(
+      "id must be a lowercase slug: a letter, then letters, digits, or hyphens (max 32 chars).",
+    );
+  }
+  const memberIds = normalizeMemberIds(input.memberIds);
+  await requireParticipantsExist(env, memberIds);
+
+  const existing = await env.DB.prepare("SELECT id FROM rooms WHERE id = ?")
+    .bind(id)
+    .first<{ id: string }>();
+  if (existing) throw new RoomError(`Room id '${id}' is already taken.`, 409);
+
+  const allMembers = [...new Set([admin.id, ...memberIds])];
+  try {
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO rooms (id, name) VALUES (?, ?)").bind(id, name),
+      ...allMembers.map((participantId) =>
+        env.DB.prepare(
+          "INSERT INTO room_members (room_id, participant_id) VALUES (?, ?)",
+        ).bind(id, participantId),
+      ),
+    ]);
+  } catch (err) {
+    if (err instanceof Error && /unique|constraint/i.test(err.message)) {
+      throw new RoomError(`Room id '${id}' is already taken.`, 409);
+    }
+    throw err;
+  }
+  const room = await env.DB.prepare(
+    "SELECT id, name, created_at, pinned_message_id FROM rooms WHERE id = ?",
+  )
+    .bind(id)
+    .first<{ id: string; name: string; created_at: string; pinned_message_id: number | null }>();
+  if (!room) throw new RoomError("Failed to create room.", 500);
+  return {
+    id: room.id,
+    name: room.name,
+    createdAt: room.created_at,
+    pinnedMessageId: room.pinned_message_id,
+    memberIds: allMembers,
+  };
+}
+
+/** Add an existing participant to a room (admin only, idempotent). */
+export async function addRoomMember(
+  env: Env,
+  admin: Participant,
+  roomId: string,
+  participantId: unknown,
+): Promise<{ roomId: string; participantId: string; memberIds: string[] }> {
+  if (!admin.isAdmin) {
+    throw new RoomError("Only an admin can manage room members.", 403);
+  }
+  if (typeof participantId !== "string" || !participantId.trim()) {
+    throw new RoomError("participant_id must be a non-empty string.");
+  }
+  const target = participantId.trim();
+  const room = await env.DB.prepare("SELECT id FROM rooms WHERE id = ?")
+    .bind(roomId)
+    .first<{ id: string }>();
+  if (!room) throw new RoomError(`Room '${roomId}' not found.`, 404);
+  await requireParticipantsExist(env, [target]);
+  await env.DB.prepare(
+    "INSERT OR IGNORE INTO room_members (room_id, participant_id) VALUES (?, ?)",
+  )
+    .bind(roomId, target)
+    .run();
+  return { roomId, participantId: target, memberIds: await roomMemberIds(env, roomId) };
+}
+
+/**
+ * Remove a participant from one room (admin only). The participant
+ * and their past messages stay; only this membership ends.
+ */
+export async function removeRoomMember(
+  env: Env,
+  admin: Participant,
+  roomId: string,
+  participantId: string,
+): Promise<{ roomId: string; participantId: string; memberIds: string[] }> {
+  if (!admin.isAdmin) {
+    throw new RoomError("Only an admin can manage room members.", 403);
+  }
+  const room = await env.DB.prepare("SELECT id FROM rooms WHERE id = ?")
+    .bind(roomId)
+    .first<{ id: string }>();
+  if (!room) throw new RoomError(`Room '${roomId}' not found.`, 404);
+  await env.DB.prepare(
+    "DELETE FROM room_members WHERE room_id = ? AND participant_id = ?",
+  )
+    .bind(roomId, participantId)
+    .run();
+  return { roomId, participantId, memberIds: await roomMemberIds(env, roomId) };
+}
+
+async function roomMemberIds(env: Env, roomId: string): Promise<string[]> {
+  const { results } = await env.DB.prepare(
+    "SELECT participant_id FROM room_members WHERE room_id = ? ORDER BY participant_id",
+  )
+    .bind(roomId)
+    .all<{ participant_id: string }>();
+  return results.map((r) => r.participant_id);
+}
+
+/**
+ * Run a SELECT with an IN (...) list in batches. D1 caps bound
+ * parameters per query (100), so a room with more than 100 messages
+ * in one read would otherwise fail with a 500.
+ */
+async function selectInBatches<T>(
+  env: Env,
+  sql: (placeholders: string) => string,
+  ids: number[],
+): Promise<{ results: T[] }> {
+  const results: T[] = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const batch = ids.slice(i, i + 50);
+    const placeholders = batch.map(() => "?").join(",");
+    const { results: batchResults } = await env.DB.prepare(sql(placeholders))
+      .bind(...batch)
+      .all<T>();
+    results.push(...batchResults);
+  }
+  return { results };
+}
+
 /**
  * Attach reactions, quoted originals, unread counts, the pinned flag,
  * and @mentions to raw message rows. A few small queries regardless of
@@ -236,24 +436,24 @@ async function enrichMessages(
 ): Promise<Message[]> {
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
-  const placeholders = ids.map(() => "?").join(",");
 
   const [reactionRows, memberRows, quoteRows, mentionRows, attachmentRows] =
     await Promise.all([
-    env.DB.prepare(
-      `SELECT r.message_id, r.emoji, r.participant_id, p.display_name
-         FROM reactions r
-         JOIN participants p ON p.id = r.participant_id
-        WHERE r.message_id IN (${placeholders})
-        ORDER BY r.created_at, r.participant_id`,
-    )
-      .bind(...ids)
-      .all<{
-        message_id: number;
-        emoji: string;
-        participant_id: string;
-        display_name: string;
-      }>(),
+    selectInBatches<{
+      message_id: number;
+      emoji: string;
+      participant_id: string;
+      display_name: string;
+    }>(
+      env,
+      (placeholders) =>
+        `SELECT r.message_id, r.emoji, r.participant_id, p.display_name
+           FROM reactions r
+           JOIN participants p ON p.id = r.participant_id
+          WHERE r.message_id IN (${placeholders})
+          ORDER BY r.created_at, r.participant_id`,
+      ids,
+    ),
     env.DB.prepare(
       `SELECT participant_id, last_read_message_id
          FROM room_members WHERE room_id = ?`,
@@ -268,39 +468,42 @@ async function enrichMessages(
         id: number; author_id: string; author_name: string;
         author_kind: "human" | "agent"; body: string;
       }> };
-      return env.DB.prepare(
-        `SELECT msg.id, msg.author_id, p.display_name AS author_name,
-                p.kind AS author_kind, msg.body
-           FROM messages msg
-           JOIN participants p ON p.id = msg.author_id
-          WHERE msg.id IN (${quoteIds.map(() => "?").join(",")})`,
-      )
-        .bind(...quoteIds)
-        .all<{
-          id: number; author_id: string; author_name: string;
-          author_kind: "human" | "agent"; body: string;
-        }>();
+      return selectInBatches<{
+        id: number; author_id: string; author_name: string;
+        author_kind: "human" | "agent"; body: string;
+      }>(
+        env,
+        (placeholders) =>
+          `SELECT msg.id, msg.author_id, p.display_name AS author_name,
+                  p.kind AS author_kind, msg.body
+             FROM messages msg
+             JOIN participants p ON p.id = msg.author_id
+            WHERE msg.id IN (${placeholders})`,
+        quoteIds,
+      );
     })(),
-    env.DB.prepare(
-      `SELECT message_id, participant_id FROM message_mentions
-        WHERE message_id IN (${placeholders})
-        ORDER BY message_id, rowid`,
-    )
-      .bind(...ids)
-      .all<{ message_id: number; participant_id: string }>(),
-    env.DB.prepare(
-      `SELECT id, message_id, name, content_type, size FROM attachments
-        WHERE message_id IN (${placeholders})
-        ORDER BY message_id, created_at, id`,
-    )
-      .bind(...ids)
-      .all<{
-        id: string;
-        message_id: number;
-        name: string;
-        content_type: string;
-        size: number;
-      }>(),
+    selectInBatches<{ message_id: number; participant_id: string }>(
+      env,
+      (placeholders) =>
+        `SELECT message_id, participant_id FROM message_mentions
+          WHERE message_id IN (${placeholders})
+          ORDER BY message_id, rowid`,
+      ids,
+    ),
+    selectInBatches<{
+      id: string;
+      message_id: number;
+      name: string;
+      content_type: string;
+      size: number;
+    }>(
+      env,
+      (placeholders) =>
+        `SELECT id, message_id, name, content_type, size FROM attachments
+          WHERE message_id IN (${placeholders})
+          ORDER BY message_id, created_at, id`,
+      ids,
+    ),
     ]);
 
   const attachmentsByMessage = new Map<number, Attachment[]>();

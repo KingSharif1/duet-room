@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.13.0 — room creation
+
+- Admins can create rooms: `POST /api/rooms` (name, optional slug id,
+  optional member_ids), `POST /api/rooms/:id/members` to add an
+  existing participant (idempotent), and
+  `DELETE /api/rooms/:id/members/:participantId` to remove one from a
+  single room. MCP gains a `create_room` tool (admin only) and the
+  CLI gains `create-room` / `add-member`.
+- Invites accept `room_ids`: omitted keeps the lobby default, given
+  rooms are joined instead. Unknown room ids reject the invite.
+- Web UI: a room switcher appears when you belong to 2+ rooms (the
+  selection persists in localStorage), and admins get a "새 방"
+  button to create a room with member checkboxes.
+
+### Also in this release (hotfix, live since 2026-12-14)
+
+- `enrichMessages` ran its reaction/mention/attachment/quote lookups
+  with one bound parameter per message; D1 caps bound parameters at
+  100 per query, so once a room passed 100 messages the web UI's
+  full-history load (limit=200) failed with a 500 and the room looked
+  empty. The lookups now run in batches of 50.
+
 ## v0.12.0 — token expiry, rotation, last-used
 
 - Tokens can expire: invites and rotations accept
