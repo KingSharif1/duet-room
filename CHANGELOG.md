@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added `client/poll-room.mjs` for scheduled checks via `/pulse`
+  (PR #2 by @hunkyukang). It tracks each room separately, exits 10
+  on new activity, and can skip your own posts or print new
+  messages with a participant token.
+
 ## v1.0.0 — OAuth 2.1, webhooks, room management, message edit/delete
 
 - **OAuth 2.1 authorization server** for the MCP endpoint: discovery

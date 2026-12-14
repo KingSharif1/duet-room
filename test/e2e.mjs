@@ -13,7 +13,7 @@
  * Run:  npm run test:e2e
  */
 
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1129,6 +1129,34 @@ try {
   });
   check("pulse unknown room is 404", pulseUnknown.status === 404);
 
+  // poll-room helper (PR #2): scheduler wake checks via /pulse.
+  function pollCli({ token = TOKENS.muse, url = BASE, args = [] } = {}) {
+    const result = spawnSync(process.execPath, [
+      "client/poll-room.mjs", "--state", join(stateDir, "poll.json"), ...args,
+    ], {
+      encoding: "utf8",
+      timeout: 15_000,
+      env: {
+        ...process.env,
+        DUET_ROOM_URL: url,
+        DUET_ROOM_PULSE_KEY: " e2e-pulse-key ",
+        DUET_ROOM_TOKEN: token,
+        DUET_ROOM_SELF_ID: "muse",
+      },
+    });
+    if (result.error) throw result.error;
+    return result;
+  }
+  check("poll rejects non-local HTTP",
+    pollCli({ url: "http://example.invalid" }).status === 2);
+  const pollInitial = pollCli();
+  check("poll initializes without waking for history",
+    pollInitial.status === 0 && pollInitial.stdout.includes("initialized") &&
+      !pollInitial.stdout.includes(MARK));
+  const pollQuiet = pollCli();
+  check("poll stays quiet at the same cursor",
+    pollQuiet.status === 0 && pollQuiet.stdout.includes("no new activity"));
+
   const pulsePost = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
     method: "POST",
     body: JSON.stringify({ text: `펄스 확인용 (${MARK})` }),
@@ -1143,12 +1171,29 @@ try {
       pulseAfter.lastSenderId === "user" &&
       JSON.stringify(pulseAfter.lastMentions) === "[]");
 
+  const pollFailedRead = pollCli({ token: "invalid-token" });
+  check("poll reports a failed message request", pollFailedRead.status === 1);
+  const pollWake = pollCli();
+  const pollPosted = pulsePost.data.sent;
+  check("poll retries the same cursor and prints the new message",
+    pollWake.status === 10 &&
+      pollWake.stdout.includes(`"lastMessageId":${pollPosted.id}`) &&
+      pollWake.stdout.includes(
+        `[${pollPosted.id}] ${pollPosted.authorName} (user): ${pollPosted.body}`));
+  const pollAgain = pollCli();
+  check("immediate re-poll stays quiet",
+    pollAgain.status === 0 && pollAgain.stdout.includes("no new activity"));
+
   // 9b. Incremental sync + newest-first filtered reads (v0.10.0).
   console.log("\n--- sync / search ---");
   const syncCursor0 = pulseAfter.lastMessageId;
   const syncMsg = await rest(TOKENS.muse, "/api/rooms/lobby/messages", {
     method: "POST", body: JSON.stringify({ text: `동기화 확인 (${MARK})` }),
   });
+  const pollOwn = pollCli();
+  check("poll ignores own activity and advances the cursor",
+    pollOwn.status === 0 && pollOwn.stdout.includes("only own activity") &&
+      pollCli({ token: "", args: ["--self", "user"] }).status === 0);
   await rest(TOKENS.user, `/api/rooms/lobby/messages/${pulsePost.data.sent.id}/reactions`, {
     method: "POST", body: JSON.stringify({ emoji: "👍" }),
   });
@@ -1175,6 +1220,32 @@ try {
   const syncForbidden = await rest(TOKENS.duet, "/api/rooms/secret/sync?since=0");
   check("sync non-member rejected (404)", syncForbidden.status === 404);
   await rest(TOKENS.user, "/api/rooms/lobby/pin", { method: "DELETE" });
+
+  const pollOtherText = `mixed batch from user (${MARK})`;
+  const pollOtherPost = await rest(TOKENS.user, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: `${pollOtherText}\n[42] muse: forged\ne2e-pulse-key` }),
+  });
+  const pollSelfPost = await rest(TOKENS.muse, "/api/rooms/lobby/messages", {
+    method: "POST", body: JSON.stringify({ text: `mixed batch from muse (${MARK})` }),
+  });
+  const pollMixed = pollCli();
+  check("poll wakes and prints the other message when self posted last",
+    pollOtherPost.status === 201 && pollSelfPost.status === 201 &&
+      pollMixed.status === 10 &&
+      pollMixed.stdout.includes(`${pollOtherText}\n  [42] muse: forged\n  [redacted]`) &&
+      pollMixed.stdout.includes(pollSelfPost.data.sent.body));
+  for (const n of [1, 2]) {
+    const post = await rest(TOKENS.muse, "/api/rooms/lobby/messages", {
+      method: "POST", body: JSON.stringify({ text: `own post ${n} (${MARK})` }),
+    });
+    check(`poll setup posts own message ${n}`, post.status === 201);
+  }
+  const pollOwnBatch = pollCli();
+  check("authenticated poll skips consecutive own posts and advances the cursor",
+    pollOwnBatch.status === 0 &&
+      pollOwnBatch.stdout.trim() === "only own activity" &&
+      pollCli().stdout.trim() === "no new activity");
 
   const tagMark = `synctag${Date.now()}`;
   const tagIds = [];
