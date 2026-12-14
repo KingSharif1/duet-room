@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS participants (
   aliases      TEXT NOT NULL DEFAULT '[]', -- JSON array of @mention aliases
   suggested_name TEXT,                   -- MCP clientInfo name suggestion (admin confirms)
   token_hash   TEXT NOT NULL UNIQUE,      -- hex SHA-256 of the bearer token
+  token_expires_at TEXT,                  -- UTC 'YYYY-MM-DD HH:MM:SS'; NULL = never expires
+  token_rotated_at TEXT,                  -- when the current token was issued/rotated
+  token_last_used_at TEXT,                -- last successful auth (throttled, ~5 min)
   created_at   TEXT NOT NULL DEFAULT (datetime('now')),
   deleted_at   TEXT                        -- tombstone: removed, messages kept
 );

@@ -80,6 +80,13 @@ export interface Participant {
    * confirmation in the naming popup. Never applied automatically.
    */
   suggestedName: string | null;
+  /**
+   * When the caller's own token expires (UTC 'YYYY-MM-DD HH:MM:SS'),
+   * or null when it never expires. Only meaningful for the
+   * authenticated participant themself; room status omits it so one
+   * participant's token metadata is not broadcast to the room.
+   */
+  tokenExpiresAt: string | null;
 }
 
 export interface Room {
@@ -185,7 +192,7 @@ export interface RoomPulse {
 export interface RoomStatus {
   room: Room;
   participants: Array<
-    Omit<Participant, "isAdmin"> & {
+    Omit<Participant, "isAdmin" | "tokenExpiresAt"> & {
       lastMessageAt: string | null;
       lastReadMessageId: number;
     }

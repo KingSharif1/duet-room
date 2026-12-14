@@ -13,6 +13,13 @@
  *      connector UI only takes a URL — treat the whole URL as a secret,
  *      because URLs end up in logs)
  *
+ * Tokens may expire (participants.token_expires_at, NULL = never);
+ * an expired token authenticates as nobody. Successful auth stamps
+ * token_last_used_at, throttled to one write per ~5 minutes so the
+ * web UI's 5-second polling does not write on every poll. Rotation
+ * (POST /api/participants/:id/rotate-token) replaces the hash, so
+ * the old token dies immediately.
+ *
  * Upgrade path: wrap the /mcp route with an OAuth 2.1 provider
  * (@cloudflare/workers-oauth-provider), which is what claude.ai custom
  * connectors prefer, and map the OAuth subject to a participant row.
@@ -56,7 +63,9 @@ export async function authenticate(
   if (!token) return null;
 
   const row = await env.DB.prepare(
-    `SELECT id, display_name, kind, is_admin, aliases, suggested_name FROM participants
+    `SELECT id, display_name, kind, is_admin, aliases, suggested_name,
+            token_expires_at, token_last_used_at
+       FROM participants
       WHERE token_hash = ? AND deleted_at IS NULL`,
   )
     .bind(await hashToken(token))
@@ -67,9 +76,15 @@ export async function authenticate(
       is_admin: number;
       aliases: string;
       suggested_name: string | null;
+      token_expires_at: string | null;
+      token_last_used_at: string | null;
     }>();
 
   if (!row) return null;
+  if (row.token_expires_at && parseDbTime(row.token_expires_at) <= Date.now()) {
+    return null; // expired token: same 401 as an unknown one
+  }
+  await stampLastUsed(env, row.id, row.token_last_used_at);
   const aliases = parseAliases(row.aliases);
   return {
     id: row.id,
@@ -89,5 +104,44 @@ export async function authenticate(
       aliases,
     }),
     suggestedName: row.suggested_name,
+    tokenExpiresAt: row.token_expires_at,
   };
+}
+
+/** DB timestamps are UTC 'YYYY-MM-DD HH:MM:SS' (SQLite datetime('now')). */
+function parseDbTime(value: string): number {
+  return Date.parse(value.replace(" ", "T") + "Z");
+}
+
+const LAST_USED_STAMP_INTERVAL_MS = 5 * 60 * 1000;
+
+/**
+ * Record a successful authentication, at most once per interval.
+ * The conditional UPDATE keeps concurrent requests from stampeding;
+ * a failed stamp never fails the request that authenticated.
+ */
+async function stampLastUsed(
+  env: Env,
+  participantId: string,
+  lastUsedAt: string | null,
+): Promise<void> {
+  if (
+    lastUsedAt &&
+    Date.now() - parseDbTime(lastUsedAt) < LAST_USED_STAMP_INTERVAL_MS
+  ) {
+    return;
+  }
+  try {
+    await env.DB.prepare(
+      `UPDATE participants
+          SET token_last_used_at = datetime('now')
+        WHERE id = ?
+          AND (token_last_used_at IS NULL
+               OR token_last_used_at < datetime('now', '-5 minutes'))`,
+    )
+      .bind(participantId)
+      .run();
+  } catch {
+    // Last-used is bookkeeping, not auth: never block a valid token.
+  }
 }

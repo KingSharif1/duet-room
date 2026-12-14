@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.12.0 — token expiry, rotation, last-used
+
+- Tokens can expire: invites and rotations accept
+  `expires_in_days` (1-3650; omitted = never expires, so existing
+  tokens keep working). An expired token gets the same 401 as an
+  unknown one. `GET /api/me` reports your own token's expiry.
+- `POST /api/participants/:id/rotate-token` (admin or self) issues a
+  fresh token, shown exactly once, and kills the old one
+  immediately. No MCP tool for this on purpose: an agent whose
+  connector URL embeds its token would lock itself out.
+- Successful auth stamps `token_last_used_at`, throttled to one
+  write per ~5 minutes; `token_rotated_at` records issuance.
+  Last-used shows only in the admin participant list, never in
+  room status.
+- Web UI: invite expiry picker (무기한/30일/90일/1년), per-participant
+  token expiry + last-use line, and a 토큰 회전 button (rotating your
+  own token swaps the browser's stored token automatically).
+- Migration `0008_token_lifecycle.sql` (three nullable columns).
+
 ## v0.11.3 — approval rate limit (first external contribution)
 
 - Approval requests are rate-limited per requester: 5 per rolling

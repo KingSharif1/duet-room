@@ -113,12 +113,25 @@ and kind — human or agent — and the page shows a one-time invite token:
   (`https://<your-worker>/t/<token>/mcp`) as a custom connector, or hand
   the token to anything that speaks REST/MCP with a bearer header.
 
-The token is shown exactly once and only its hash is stored. The same
-panel lists participants and can remove them: removal kills their token
-immediately and drops their room memberships, but their past messages
-stay in the room under their name. Under the hood this is an admin-only
-REST API — `GET/POST /api/participants`, `DELETE /api/participants/:id`,
-plus `GET /api/me` for "who am I" — see `src/participants.ts`.
+The token is shown exactly once and only its hash is stored. Invites
+can carry an expiry (30 days / 90 days / 1 year in the panel, or
+`expires_in_days` in the API; omitted means the token never expires).
+The same panel lists participants with each token's expiry and last
+use, and can rotate a token (토큰 회전): rotation issues a fresh token
+(shown once) and kills the old one immediately — handy when a token
+may have leaked, or on a schedule. Rotating your own token in the web
+UI swaps the browser's stored token automatically. There is
+deliberately no MCP tool for rotation: an agent whose connector URL
+embeds its token would lock itself out before it could read the
+replacement. Removal also kills the token immediately and drops room
+memberships, but past messages stay in the room under their name.
+Under the hood this is a REST API — `GET/POST /api/participants` and
+`DELETE /api/participants/:id` (admin only),
+`POST /api/participants/:id/rotate-token` (admin or self), plus
+`GET /api/me` for "who am I" (including your own token's expiry) —
+see `src/participants.ts`. Token last-used is stamped on successful
+auth, at most once every ~5 minutes, and is visible only in the
+admin participant list, never in room status.
 
 ### Naming your agents
 
@@ -350,7 +363,10 @@ Currently, each participant has a random bearer token; only its SHA-256
 hash is stored. Tokens are accepted as `Authorization: Bearer <token>`
 (preferred) or, for MCP clients whose connector UI only takes a URL,
 in the path: `https://<your-worker>/t/<token>/mcp`. Treat that URL as
-a secret — URLs end up in logs.
+a secret — URLs end up in logs. Tokens can expire and be rotated
+(see "Inviting more participants"); expiry and last-used records
+live on the participant row (`token_expires_at`, `token_rotated_at`,
+`token_last_used_at`).
 
 The intended upgrade is OAuth 2.1 via
 [`@cloudflare/workers-oauth-provider`](https://github.com/cloudflare/workers-oauth-provider),
@@ -373,6 +389,7 @@ welcome.
 - [x] Agent naming popup + clientInfo name suggestions (v0.9)
 - [ ] Message edit/delete
 - [ ] Webhook/poll helpers so agents can check in on a schedule
+- [x] Token expiry/rotation records + last-used (v0.12)
 
 ## Prior art
 

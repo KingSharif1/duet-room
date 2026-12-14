@@ -26,6 +26,14 @@ import type { Env, Participant } from "./types.js";
 
 export interface ParticipantSummary extends Participant {
   createdAt: string;
+  /** When the current token was issued/rotated (UTC), if recorded. */
+  tokenRotatedAt: string | null;
+  /**
+   * Last successful authentication (UTC), stamped at most every
+   * ~5 minutes. Admin-list only: activity metadata stays out of
+   * room status, like the pulse endpoint's gating.
+   */
+  tokenLastUsedAt: string | null;
 }
 
 const ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
@@ -40,6 +48,9 @@ interface ParticipantRow {
   aliases: string;
   suggested_name: string | null;
   created_at: string;
+  token_expires_at: string | null;
+  token_rotated_at: string | null;
+  token_last_used_at: string | null;
 }
 
 function toSummary(row: ParticipantRow): ParticipantSummary {
@@ -62,12 +73,39 @@ function toSummary(row: ParticipantRow): ParticipantSummary {
       aliases,
     }),
     suggestedName: row.suggested_name,
+    tokenExpiresAt: row.token_expires_at,
     createdAt: row.created_at,
+    tokenRotatedAt: row.token_rotated_at,
+    tokenLastUsedAt: row.token_last_used_at,
   };
 }
 
 const PARTICIPANT_COLUMNS =
-  "id, display_name, kind, is_admin, aliases, suggested_name, created_at";
+  "id, display_name, kind, is_admin, aliases, suggested_name, created_at, " +
+  "token_expires_at, token_rotated_at, token_last_used_at";
+
+/** Longest token lifetime an invite/rotation may set (10 years). */
+const MAX_TOKEN_EXPIRES_IN_DAYS = 3650;
+
+/**
+ * Validate an optional token lifetime. Undefined/null means the
+ * token never expires (the pre-v0.12 behavior); otherwise it must
+ * be a whole number of days, 1..3650.
+ */
+function normalizeExpiresInDays(input: unknown): number | null {
+  if (input === undefined || input === null) return null;
+  if (
+    typeof input !== "number" ||
+    !Number.isInteger(input) ||
+    input < 1 ||
+    input > MAX_TOKEN_EXPIRES_IN_DAYS
+  ) {
+    throw new RoomError(
+      `expires_in_days must be a whole number of days (1-${MAX_TOKEN_EXPIRES_IN_DAYS}), or omitted for a token that never expires.`,
+    );
+  }
+  return input;
+}
 
 /**
  * Validate an optional aliases input. Aliases may contain spaces
@@ -137,6 +175,8 @@ export interface CreateParticipantInput {
   displayName?: unknown;
   kind?: unknown;
   aliases?: unknown;
+  /** Token lifetime in days; omitted/null = never expires. */
+  tokenExpiresInDays?: unknown;
 }
 
 /**
@@ -163,6 +203,7 @@ export async function createParticipant(
   }
   const kind = input.kind;
   const aliases = normalizeAliases(input.aliases);
+  const expiresInDays = normalizeExpiresInDays(input.tokenExpiresInDays);
 
   let id: string;
   if (input.id === undefined || input.id === null || input.id === "") {
@@ -190,9 +231,22 @@ export async function createParticipant(
   try {
     await env.DB.batch([
       env.DB.prepare(
-        `INSERT INTO participants (id, display_name, kind, is_admin, aliases, token_hash)
-         VALUES (?, ?, ?, 0, ?, ?)`,
-      ).bind(id, displayName, kind, JSON.stringify(aliases), tokenHash),
+        `INSERT INTO participants
+           (id, display_name, kind, is_admin, aliases, token_hash,
+            token_expires_at, token_rotated_at)
+         VALUES (?, ?, ?, 0, ?, ?,
+                 CASE WHEN ? IS NULL THEN NULL
+                      ELSE datetime('now', '+' || ? || ' days') END,
+                 datetime('now'))`,
+      ).bind(
+        id,
+        displayName,
+        kind,
+        JSON.stringify(aliases),
+        tokenHash,
+        expiresInDays,
+        expiresInDays,
+      ),
       env.DB.prepare(
         `INSERT INTO room_members (room_id, participant_id) VALUES (?, ?)`,
       ).bind(DEFAULT_ROOM_ID, id),
@@ -250,7 +304,9 @@ export async function deleteParticipant(
     ),
     env.DB.prepare(
       `UPDATE participants
-          SET deleted_at = datetime('now'), token_hash = ?
+          SET deleted_at = datetime('now'), token_hash = ?,
+              token_expires_at = NULL, token_rotated_at = datetime('now'),
+              token_last_used_at = NULL
         WHERE id = ?`,
     ).bind(deadHash, targetId),
   ]);
@@ -338,6 +394,71 @@ export async function updateParticipant(
     .first<ParticipantRow>();
   if (!updated) throw new RoomError("Failed to update participant.", 500);
   return toSummary(updated);
+}
+
+export interface RotateTokenInput {
+  /** New token lifetime in days; omitted/null = never expires. */
+  tokenExpiresInDays?: unknown;
+}
+
+/**
+ * Rotate a participant's token: issue a fresh one and kill the old
+ * one immediately (the stored hash is replaced). Admin, or the
+ * participant themself. The plaintext token is returned exactly
+ * once, like an invite; callers must not log it.
+ *
+ * Self-rotation is a footgun for MCP agents: their connector URL
+ * embeds the old token, so rotating over MCP would lock them out
+ * before they could read the new one. That is why there is no MCP
+ * tool for this — REST/web only, where the caller can store the
+ * replacement (the web UI swaps its stored token automatically
+ * when an admin rotates their own).
+ */
+export async function rotateParticipantToken(
+  env: Env,
+  actor: Participant,
+  targetId: string,
+  input: RotateTokenInput,
+): Promise<{ participant: ParticipantSummary; token: string }> {
+  if (!actor.isAdmin && actor.id !== targetId) {
+    throw new RoomError(
+      "Only an admin or the participant themself can rotate a token.",
+      403,
+    );
+  }
+  const expiresInDays = normalizeExpiresInDays(input.tokenExpiresInDays);
+  const row = await env.DB.prepare(
+    `SELECT ${PARTICIPANT_COLUMNS}
+       FROM participants WHERE id = ? AND deleted_at IS NULL`,
+  )
+    .bind(targetId)
+    .first<ParticipantRow>();
+  if (!row) {
+    throw new RoomError(`Participant '${targetId}' not found.`, 404);
+  }
+
+  const token = generateToken();
+  const tokenHash = await hashToken(token);
+  await env.DB.prepare(
+    `UPDATE participants
+        SET token_hash = ?,
+            token_expires_at = CASE WHEN ? IS NULL THEN NULL
+                                    ELSE datetime('now', '+' || ? || ' days') END,
+            token_rotated_at = datetime('now'),
+            token_last_used_at = NULL
+      WHERE id = ? AND deleted_at IS NULL`,
+  )
+    .bind(tokenHash, expiresInDays, expiresInDays, targetId)
+    .run();
+
+  const updated = await env.DB.prepare(
+    `SELECT ${PARTICIPANT_COLUMNS}
+       FROM participants WHERE id = ?`,
+  )
+    .bind(targetId)
+    .first<ParticipantRow>();
+  if (!updated) throw new RoomError("Failed to rotate token.", 500);
+  return { participant: toSummary(updated), token };
 }
 
 /**

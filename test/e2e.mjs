@@ -166,7 +166,7 @@ try {
   check("web chat UI is served at /",
     home.status === 200 &&
       (home.headers.get("cache-control") ?? "").includes("no-store") &&
-      homeHtml.includes("v0.11.3") &&
+      homeHtml.includes("v0.12.0") &&
       homeHtml.includes("js-error-banner") &&
       homeHtml.includes("unhandledrejection") &&
       homeHtml.includes("오류: ") &&
@@ -261,7 +261,7 @@ try {
     (home.headers.get("content-security-policy") ?? "").includes("frame-ancestors 'none'") &&
       home.headers.get("x-frame-options") === "DENY");
   const health = await fetch(`${BASE}/health`).then((r) => r.json());
-  check("health reports version 0.11.3", health.ok === true && health.version === "0.11.3");
+  check("health reports version 0.12.0", health.ok === true && health.version === "0.12.0");
 
   console.log("\n--- conversation transcript ---");
 
@@ -595,6 +595,88 @@ try {
   await rest(TOKENS.user, "/api/participants/newbie", { method: "DELETE" });
   await rest(TOKENS.user, "/api/participants/generic", { method: "DELETE" });
 
+
+  // 7b. Token lifecycle: expiry, rotation, last-used (v0.12).
+  console.log("\n--- token lifecycle ---");
+  const inviteExpiring = await rest(TOKENS.user, "/api/participants", {
+    method: "POST",
+    body: JSON.stringify({
+      id: "temp-agent", display_name: "임시", kind: "agent",
+      expires_in_days: 30,
+    }),
+  });
+  check("invite with expires_in_days sets expiry + rotated-at",
+    inviteExpiring.status === 201 &&
+      typeof inviteExpiring.data.participant.tokenExpiresAt === "string" &&
+      typeof inviteExpiring.data.participant.tokenRotatedAt === "string" &&
+      inviteExpiring.data.participant.tokenLastUsedAt === null);
+  const tempToken = inviteExpiring.data.token;
+  const tempMe = await rest(tempToken, "/api/me");
+  check("/api/me reports own token expiry",
+    tempMe.status === 200 &&
+      tempMe.data.participant.tokenExpiresAt ===
+        inviteExpiring.data.participant.tokenExpiresAt);
+  const listTemp = await rest(TOKENS.user, "/api/participants");
+  const tempRow = listTemp.data.participants.find((x) => x.id === "temp-agent");
+  check("admin list stamps token last-used after auth",
+    typeof tempRow?.tokenLastUsedAt === "string");
+  const statusNoTokenMeta = await rest(TOKENS.user, "/api/rooms/lobby/status");
+  check("room status does not broadcast token metadata",
+    !JSON.stringify(statusNoTokenMeta.data).includes("tokenLastUsedAt") &&
+      !JSON.stringify(statusNoTokenMeta.data).includes("tokenExpiresAt"));
+  for (const bad of [0, -1, 1.5, "30", 3651]) {
+    const badExpiry = await rest(TOKENS.user, "/api/participants", {
+      method: "POST",
+      body: JSON.stringify({
+        display_name: "x", kind: "agent", expires_in_days: bad,
+      }),
+    });
+    check(`expires_in_days=${JSON.stringify(bad)} rejected (400)`,
+      badExpiry.status === 400);
+  }
+  const forbiddenRotate = await rest(
+    TOKENS.duet, "/api/participants/temp-agent/rotate-token",
+    { method: "POST", body: JSON.stringify({}) },
+  );
+  check("non-admin cannot rotate another's token (403)",
+    forbiddenRotate.status === 403);
+  const selfRotate = await rest(
+    tempToken, "/api/participants/temp-agent/rotate-token",
+    { method: "POST", body: JSON.stringify({}) },
+  );
+  check("self rotation returns a fresh token, expiry cleared",
+    selfRotate.status === 200 &&
+      typeof selfRotate.data.token === "string" &&
+      selfRotate.data.token !== tempToken &&
+      selfRotate.data.participant.tokenExpiresAt === null &&
+      selfRotate.data.participant.tokenLastUsedAt === null);
+  const oldTokenDead = await rest(tempToken, "/api/me");
+  check("old token dies immediately after rotation (401)",
+    oldTokenDead.status === 401);
+  const newTokenWorks = await rest(selfRotate.data.token, "/api/me");
+  check("rotated token works", newTokenWorks.status === 200);
+  const adminRotate = await rest(
+    TOKENS.user, "/api/participants/temp-agent/rotate-token",
+    { method: "POST", body: JSON.stringify({ expires_in_days: 7 }) },
+  );
+  check("admin rotation can set a new expiry",
+    adminRotate.status === 200 &&
+      typeof adminRotate.data.participant.tokenExpiresAt === "string");
+  const missingRotate = await rest(
+    TOKENS.user, "/api/participants/nobody/rotate-token",
+    { method: "POST", body: JSON.stringify({}) },
+  );
+  check("rotating unknown participant is 404", missingRotate.status === 404);
+  // Expired token: backdate the expiry directly in the local D1.
+  wrangler([
+    "d1", "execute", "duet-room", "--local",
+    `--persist-to=${stateDir}`,
+    "--command",
+    "UPDATE participants SET token_expires_at = datetime('now', '-1 day') WHERE id = 'temp-agent'",
+  ]);
+  const expiredToken = await rest(adminRotate.data.token, "/api/me");
+  check("expired token rejected (401)", expiredToken.status === 401);
+  await rest(TOKENS.user, "/api/participants/temp-agent", { method: "DELETE" });
 
   // 8. KakaoTalk-style features: hashtags, search, reactions, reply,
   //    read receipts, pinned notice, single-emoji sticker message.

@@ -452,6 +452,7 @@ const CHAT_PAGE = `<!doctype html>
     .participant-row .who { flex: 1; min-width: 0; }
     .participant-row .name { font-weight: 650; overflow-wrap: anywhere; }
     .participant-row .pid { color: var(--muted); font-size: 12px; }
+    .participant-row .token-meta { color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
     .badge { flex: 0 0 auto; padding: 2px 8px; border-radius: 999px; background: #e8edf2; color: #34424f; font-size: 12px; font-weight: 650; }
     .badge.agent { background: #e3e8ff; color: #2f3a8f; }
     .badge.admin { background: #fee500; color: #3b1e1e; }
@@ -560,6 +561,15 @@ const CHAT_PAGE = `<!doctype html>
           <div>
             <label for="invite-id">아이디 (선택)</label>
             <input id="invite-id" type="text" maxlength="32" placeholder="비우면 자동으로 만들어요" autocomplete="off" spellcheck="false">
+          </div>
+          <div>
+            <label for="invite-expiry">토큰 만료</label>
+            <select id="invite-expiry">
+              <option value="">무기한</option>
+              <option value="30">30일</option>
+              <option value="90">90일</option>
+              <option value="365">1년</option>
+            </select>
           </div>
         </div>
         <button id="invite-submit" class="primary" type="submit">초대 토큰 만들기</button>
@@ -746,6 +756,7 @@ const CHAT_PAGE = `<!doctype html>
       var participantListEl = el("participant-list");
       var inviteFormEl = el("invite-form"), inviteNameEl = el("invite-name");
       var inviteKindEl = el("invite-kind"), inviteIdEl = el("invite-id");
+      var inviteExpiryEl = el("invite-expiry");
       var inviteSubmitEl = el("invite-submit"), adminErrorEl = el("admin-error");
       var inviteResultEl = el("invite-result");
       var namingEl = el("naming"), namingFormEl = el("naming-form");
@@ -2237,6 +2248,65 @@ const CHAT_PAGE = `<!doctype html>
         return span;
       }
 
+      // DB timestamps are UTC "YYYY-MM-DD HH:MM:SS"; show local dates.
+      function formatDbDate(value) {
+        if (!value) return "없음";
+        var date = new Date(String(value).replace(" ", "T") + "Z");
+        if (isNaN(date.getTime())) return String(value);
+        return date.toLocaleDateString("ko-KR", {
+          year: "numeric", month: "short", day: "numeric"
+        });
+      }
+
+      function tokenMetaText(participant) {
+        var expiry = participant.tokenExpiresAt
+          ? "토큰 만료 " + formatDbDate(participant.tokenExpiresAt)
+          : "토큰 무기한";
+        var lastUsed = participant.tokenLastUsedAt
+          ? "마지막 사용 " + formatDbDate(participant.tokenLastUsedAt)
+          : "아직 사용 기록 없음";
+        return expiry + " · " + lastUsed;
+      }
+
+      async function rotateParticipantToken(participant, button) {
+        var daysText = window.prompt(
+          participant.displayName + "님의 새 토큰 만료 기간(일)을 입력해 주세요. 비우면 무기한이에요.\\n기존 토큰은 바로 사용할 수 없게 돼요.",
+          ""
+        );
+        if (daysText === null) return;
+        var body = {};
+        var trimmed = daysText.trim();
+        if (trimmed) {
+          var days = Number(trimmed);
+          if (!Number.isInteger(days) || days < 1 || days > 3650) {
+            adminErrorEl.textContent = "만료 기간은 1일부터 3650일 사이 숫자로 입력해 주세요.";
+            return;
+          }
+          body.expires_in_days = days;
+        }
+        button.disabled = true;
+        adminErrorEl.textContent = "";
+        try {
+          var data = await api(
+            "/api/participants/" + encodeURIComponent(participant.id) + "/rotate-token",
+            { method: "POST", body: JSON.stringify(body) }
+          );
+          if (me && participant.id === me.id && data.token) {
+            // Rotating my own token: swap the stored one so this
+            // browser keeps working without a re-login.
+            token = data.token;
+            storageSet(token);
+          }
+          showInviteResult(data.participant, data.token);
+          await loadParticipants();
+        } catch (error) {
+          if (error && error.status === 401) handleAuthFailure();
+          else adminErrorEl.textContent = "토큰을 회전하지 못했어요. 다시 시도해 주세요.";
+        } finally {
+          button.disabled = false;
+        }
+      }
+
       function renderParticipants(participants) {
         participantListEl.textContent = "";
         participants.forEach(function (participant) {
@@ -2252,6 +2322,10 @@ const CHAT_PAGE = `<!doctype html>
           pid.textContent = participant.id;
           who.appendChild(name);
           who.appendChild(pid);
+          var meta = document.createElement("div");
+          meta.className = "token-meta";
+          meta.textContent = tokenMetaText(participant);
+          who.appendChild(meta);
           row.appendChild(who);
           row.appendChild(badge(
             participant.kind === "agent" ? "AI 에이전트" : "사람",
@@ -2266,6 +2340,14 @@ const CHAT_PAGE = `<!doctype html>
             toggleRenameForm(participant, row);
           });
           row.appendChild(rename);
+          var rotate = document.createElement("button");
+          rotate.type = "button";
+          rotate.className = "rename-ghost";
+          rotate.textContent = "토큰 회전";
+          rotate.addEventListener("click", function () {
+            rotateParticipantToken(participant, rotate);
+          });
+          row.appendChild(rotate);
           if (!participant.isAdmin && (!me || participant.id !== me.id)) {
             var remove = document.createElement("button");
             remove.type = "button";
@@ -2449,6 +2531,7 @@ const CHAT_PAGE = `<!doctype html>
           var body = { display_name: displayName, kind: inviteKindEl.value };
           var inviteId = inviteIdEl.value.trim();
           if (inviteId) body.id = inviteId;
+          if (inviteExpiryEl.value) body.expires_in_days = Number(inviteExpiryEl.value);
           var data = await api("/api/participants", {
             method: "POST",
             body: JSON.stringify(body)

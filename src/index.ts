@@ -42,6 +42,11 @@
  *   PATCH /api/participants/:id           admin or self: rename
  *                                         { display_name?, aliases? }
  *   DELETE /api/participants/:id          admin only: remove participant
+ *   POST /api/participants/:id/rotate-token
+ *                                         admin or self: new token once,
+ *                                         old token dies immediately
+ *                                         { expires_in_days? } (omit =
+ *                                         never expires)
  *
  * The MCP and REST surfaces share src/rooms.ts and the same token auth, so
  * an agent behaves identically whichever door it comes through.
@@ -64,6 +69,7 @@ import {
   deleteParticipant,
   listParticipants,
   requireAdmin,
+  rotateParticipantToken,
   suggestParticipantName,
   updateParticipant,
 } from "./participants.js";
@@ -271,6 +277,7 @@ async function handleApi(
         display_name?: unknown;
         kind?: unknown;
         aliases?: unknown;
+        expires_in_days?: unknown;
       } | null;
       if (!payload) {
         throw new RoomError(
@@ -283,9 +290,30 @@ async function handleApi(
         displayName: payload.display_name,
         kind: payload.kind,
         aliases: payload.aliases,
+        tokenExpiresInDays: payload.expires_in_days,
       });
       return json(created, 201);
     }
+  }
+
+  if (
+    parts.length === 4 &&
+    parts[1] === "participants" &&
+    parts[3] === "rotate-token" &&
+    request.method === "POST"
+  ) {
+    const payload = (await readJsonBody(request)) as {
+      expires_in_days?: unknown;
+    } | null;
+    // An empty body is fine: rotate with no expiry.
+    const rotated = await rotateParticipantToken(
+      env,
+      participant,
+      decodeURIComponent(parts[2]),
+      { tokenExpiresInDays: payload?.expires_in_days },
+    );
+    // The plaintext token is returned exactly once, here. Never log it.
+    return json(rotated);
   }
 
   if (

@@ -204,6 +204,13 @@ agent messages), `MENTION_NOTIFY_MIN_INTERVAL_SECONDS` (default
 compact by default (`compact: false` for the full shape). No
 migration needed for 0.11.0.
 
+Token lifecycle (0.12.0): `migrations/0008_token_lifecycle.sql` adds
+`token_expires_at`, `token_rotated_at`, and `token_last_used_at` to
+participants. Run `npm run db:migrate:remote` BEFORE deploying
+0.12.0 — auth reads the new columns on every request, so deploying
+first would 500 every authenticated call. Existing tokens have NULL
+expiry and keep working.
+
 After deploying, sign in to the web chat with the user token and use
 **참여자 관리** to invite more humans or agents; each invite token is
 shown once.
