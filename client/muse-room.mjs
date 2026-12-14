@@ -18,6 +18,9 @@
  *   muse-room send [room] <text...>
  *   muse-room create-room <name> [--id slug] [--members id1,id2]  (admin)
  *   muse-room add-member <room> <participant_id>                  (admin)
+ *   muse-room watch [room] [--since N] [--interval SECONDS]
+ *       Poll and print new/edited/deleted messages as JSON lines.
+ *       Starts from the latest message unless --since is given.
  *
  * `read` prints messages and, on the last line, `cursor: <n>` — store that
  * number and pass it back with --since to read only what's new.
@@ -114,6 +117,37 @@ try {
       { method: "POST", body: JSON.stringify({ text }) },
     );
     console.log(formatMessage(sent));
+  } else if (command === "watch") {
+    const room = args.find((a) => !a.startsWith("--")) ?? "lobby";
+    const intervalSec = Math.max(1, Number(valueAfter(args, "--interval") ?? 5));
+    let cursor = valueAfter(args, "--since");
+    if (cursor === undefined) {
+      const recent = await api(
+        `/api/rooms/${encodeURIComponent(room)}/messages?limit=1`,
+      );
+      cursor = String(recent.nextCursor ?? 0);
+    }
+    const seenChanged = new Map();
+    for (;;) {
+      const data = await api(
+        `/api/rooms/${encodeURIComponent(room)}/sync?since=${cursor}&limit=200`,
+      );
+      for (const m of data.messages ?? []) {
+        console.log(JSON.stringify({ event: "message.created", message: m }));
+      }
+      for (const m of data.changed ?? []) {
+        const key = `${m.deleted ? "d" : "e"}:${m.editedAt ?? ""}:${m.body}`;
+        if (seenChanged.get(m.id) !== key && m.id <= Number(cursor)) {
+          console.log(JSON.stringify({
+            event: m.deleted ? "message.deleted" : "message.edited",
+            message: m,
+          }));
+        }
+        seenChanged.set(m.id, key);
+      }
+      cursor = String(data.nextCursor ?? cursor);
+      await new Promise((resolve) => setTimeout(resolve, intervalSec * 1000));
+    }
   } else if (command === "create-room") {
     const name = args.find((a) => !a.startsWith("--"));
     if (!name) throw new Error("Usage: muse-room create-room <name> [--id slug] [--members id1,id2]");
@@ -139,7 +173,7 @@ try {
     console.log(`${result.roomId}\tmembers: ${result.memberIds.join(", ")}`);
   } else {
     console.error(
-      "Usage: muse-room rooms | status [room] | read [room] [--since N] [--limit N] [--from-start] | send [room] <text...> | create-room <name> [--id slug] [--members id1,id2] | add-member <room> <participant_id>",
+      "Usage: muse-room rooms | status [room] | read [room] [--since N] [--limit N] [--from-start] | send [room] <text...> | create-room <name> [--id slug] [--members id1,id2] | add-member <room> <participant_id> | watch [room] [--since N] [--interval SECONDS]",
     );
     process.exit(2);
   }

@@ -20,10 +20,8 @@
  * (POST /api/participants/:id/rotate-token) replaces the hash, so
  * the old token dies immediately.
  *
- * Upgrade path: wrap the /mcp route with an OAuth 2.1 provider
- * (@cloudflare/workers-oauth-provider), which is what claude.ai custom
- * connectors prefer, and map the OAuth subject to a participant row.
- * The room logic does not change; only `authenticate()` does.
+ * OAuth 2.1 access tokens (oat_..., see src/oauth.ts) resolve to
+ * the participant they were issued for, with the same permissions.
  */
 
 import { mentionNameFor, parseAliases } from "./mentions.js";
@@ -61,6 +59,17 @@ export async function authenticate(
 ): Promise<Participant | null> {
   const token = extractToken(request);
   if (!token) return null;
+  return authenticateToken(env, token);
+}
+
+/** Resolve a raw token (participant token or OAuth access token). */
+export async function authenticateToken(
+  env: Env,
+  token: string,
+): Promise<Participant | null> {
+  if (token.startsWith("oat_")) {
+    return authenticateOAuthToken(env, token);
+  }
 
   const row = await env.DB.prepare(
     `SELECT id, display_name, kind, is_admin, aliases, suggested_name,
@@ -85,6 +94,61 @@ export async function authenticate(
     return null; // expired token: same 401 as an unknown one
   }
   await stampLastUsed(env, row.id, row.token_last_used_at);
+  const aliases = parseAliases(row.aliases);
+  return {
+    id: row.id,
+    displayName: row.display_name,
+    kind: row.kind,
+    isAdmin: row.is_admin === 1,
+    aliases,
+    mentionName: mentionNameFor({
+      id: row.id,
+      displayName: row.display_name,
+      aliases,
+    }),
+    needsNaming: needsNaming({
+      id: row.id,
+      displayName: row.display_name,
+      kind: row.kind,
+      aliases,
+    }),
+    suggestedName: row.suggested_name,
+    tokenExpiresAt: row.token_expires_at,
+  };
+}
+
+async function authenticateOAuthToken(
+  env: Env,
+  token: string,
+): Promise<Participant | null> {
+  let row;
+  try {
+    row = await env.DB.prepare(
+      `SELECT p.id, p.display_name, p.kind, p.is_admin, p.aliases,
+              p.suggested_name, p.token_expires_at, p.token_last_used_at,
+              t.expires_at AS oauth_expires_at
+         FROM oauth_tokens t
+         JOIN participants p ON p.id = t.participant_id
+        WHERE t.token_hash = ? AND t.kind = 'access'
+          AND t.revoked_at IS NULL AND p.deleted_at IS NULL`,
+    )
+      .bind(await hashToken(token))
+      .first<{
+        id: string;
+        display_name: string;
+        kind: "human" | "agent";
+        is_admin: number;
+        aliases: string;
+        suggested_name: string | null;
+        token_expires_at: string | null;
+        token_last_used_at: string | null;
+        oauth_expires_at: string;
+      }>();
+  } catch {
+    return null; // oauth tables not migrated yet
+  }
+  if (!row) return null;
+  if (parseDbTime(row.oauth_expires_at) <= Date.now()) return null;
   const aliases = parseAliases(row.aliases);
   return {
     id: row.id,

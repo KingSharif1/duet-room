@@ -474,6 +474,8 @@ const CHAT_PAGE = `<!doctype html>
       width: 100%; margin-top: 8px; background: none; color: var(--muted);
       font-size: 13px; text-decoration: underline; min-height: 32px;
     }
+    .bubble.deleted { color: var(--muted); font-style: italic; background: #eef1f4; }
+    .edited-mark { color: var(--muted); font-size: 11px; }
     #room-select { max-width: 150px; border: 1px solid #cbd5df; border-radius: 999px;
       padding: 7px 9px; font: inherit; font-size: 13px; background: #fff; }
     #room-panel { margin: 12px 16px 0; padding: 14px; border: 1px solid var(--line);
@@ -567,6 +569,13 @@ const CHAT_PAGE = `<!doctype html>
         <p class="hint">함께 들어갈 참여자를 골라주세요. 만든 사람은 자동으로 들어가요.</p>
         <div id="room-member-list" class="room-member-list"></div>
         <button id="room-submit" class="primary" type="submit">방 만들기</button>
+        <h3 style="margin:16px 0 8px;font-size:15px">지금 방 관리</h3>
+        <p class="hint" id="room-members-hint">지금 방 참여자</p>
+        <div id="room-current-members" class="room-member-list"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button id="room-rename" class="ghost" type="button">방 이름 바꾸기</button>
+          <button id="room-delete" class="ghost" type="button">방 삭제</button>
+        </div>
         <div id="room-error" role="alert"></div>
       </form>
     </section>
@@ -1269,6 +1278,53 @@ const CHAT_PAGE = `<!doctype html>
         imageOverlayImgEl.removeAttribute("src");
       });
 
+      function mergeChangedMessage(updated) {
+        for (var i = 0; i < allMessages.length; i++) {
+          if (allMessages[i].id === updated.id) {
+            allMessages[i] = updated;
+            break;
+          }
+        }
+        messages = visibleMessages();
+        lastRenderSignature = null;
+        renderMessages(true);
+      }
+
+      async function editOwnMessage(message) {
+        var next = window.prompt("메시지 수정", message.body || "");
+        if (next === null) return;
+        next = next.trim();
+        if (!next || next === message.body) return;
+        try {
+          var data = await api(
+            "/api/rooms/" + encodeURIComponent(ROOM_ID) +
+            "/messages/" + message.id,
+            { method: "PATCH", body: JSON.stringify({ text: next }) }
+          );
+          openActionsId = null;
+          mergeChangedMessage(data.message);
+        } catch (error) {
+          if (error && error.status === 401) handleAuthFailure();
+          else statusEl.textContent = "메시지를 수정하지 못했어요.";
+        }
+      }
+
+      async function deleteOwnMessage(message) {
+        if (!window.confirm("이 메시지를 삭제할까요? 내용은 지워지고 삭제 표시만 남아요.")) return;
+        try {
+          var data = await api(
+            "/api/rooms/" + encodeURIComponent(ROOM_ID) +
+            "/messages/" + message.id,
+            { method: "DELETE" }
+          );
+          openActionsId = null;
+          mergeChangedMessage(data.message);
+        } catch (error) {
+          if (error && error.status === 401) handleAuthFailure();
+          else statusEl.textContent = "메시지를 삭제하지 못했어요.";
+        }
+      }
+
       function buildMessageRow(message) {
         var mine = !!me && message.authorId === me.id;
         var row = document.createElement("div");
@@ -1293,7 +1349,7 @@ const CHAT_PAGE = `<!doctype html>
         line.className = "bubble-line";
 
         var bubble;
-        if (isSingleEmoji(message.body) && !message.replyToMessage &&
+        if (!message.deleted && isSingleEmoji(message.body) && !message.replyToMessage &&
             !(message.attachments || []).length) {
           bubble = document.createElement("div");
           bubble.className = "sticker";
@@ -1310,7 +1366,9 @@ const CHAT_PAGE = `<!doctype html>
             quoteAuthor.textContent = message.replyToMessage.authorName;
             var quoteBody = document.createElement("div");
             quoteBody.className = "quote-body";
-            quoteBody.textContent = excerpt(message.replyToMessage.body, 120) || "📎 첨부 파일";
+            quoteBody.textContent = message.replyToMessage.deleted
+              ? "삭제된 메시지예요"
+              : (excerpt(message.replyToMessage.body, 120) || "📎 첨부 파일");
             quote.appendChild(quoteAuthor);
             quote.appendChild(quoteBody);
             (function (targetId) {
@@ -1323,12 +1381,15 @@ const CHAT_PAGE = `<!doctype html>
             })(message.replyToMessage.id);
             bubble.appendChild(quote);
           }
-          if (String(message.body || "").trim()) {
+          if (message.deleted) {
+            bubble.classList.add("deleted");
+            bubble.textContent = "삭제된 메시지예요";
+          } else if (String(message.body || "").trim()) {
             var bodyEl = document.createElement("span");
             renderBody(bodyEl, message.body || "");
             bubble.appendChild(bodyEl);
           }
-          if ((message.attachments || []).length) {
+          if (!message.deleted && (message.attachments || []).length) {
             bubble.appendChild(buildAttachments(message));
           }
         }
@@ -1345,6 +1406,12 @@ const CHAT_PAGE = `<!doctype html>
           unread.textContent = String(message.unreadCount);
           unread.title = "아직 안 읽은 사람 " + message.unreadCount + "명";
           meta.appendChild(unread);
+        }
+        if (message.editedAt && !message.deleted) {
+          var edited = document.createElement("span");
+          edited.className = "edited-mark";
+          edited.textContent = "수정됨";
+          meta.appendChild(edited);
         }
         var time = document.createElement("time");
         time.className = "time";
@@ -1390,6 +1457,22 @@ const CHAT_PAGE = `<!doctype html>
 
         var actions = document.createElement("div");
         actions.className = "actions";
+        if (!message.deleted && mine) {
+          var editBtn = document.createElement("button");
+          editBtn.type = "button";
+          editBtn.className = "action-label";
+          editBtn.textContent = "수정";
+          editBtn.addEventListener("click", function () { editOwnMessage(message); });
+          actions.appendChild(editBtn);
+        }
+        if (!message.deleted && (mine || (me && me.isAdmin))) {
+          var deleteBtn = document.createElement("button");
+          deleteBtn.type = "button";
+          deleteBtn.className = "action-label";
+          deleteBtn.textContent = "삭제";
+          deleteBtn.addEventListener("click", function () { deleteOwnMessage(message); });
+          actions.appendChild(deleteBtn);
+        }
         var replyBtn = document.createElement("button");
         replyBtn.type = "button";
         replyBtn.className = "action-label";
@@ -1399,8 +1482,8 @@ const CHAT_PAGE = `<!doctype html>
           setReplyTo(message);
           renderMessages(true);
         });
-        actions.appendChild(replyBtn);
-        REACTION_EMOJIS.forEach(function (emoji) {
+        if (!message.deleted) actions.appendChild(replyBtn);
+        (message.deleted ? [] : REACTION_EMOJIS).forEach(function (emoji) {
           var btn = document.createElement("button");
           btn.type = "button";
           btn.textContent = emoji;
@@ -1656,6 +1739,20 @@ const CHAT_PAGE = `<!doctype html>
                 if (!known[m.id]) { allMessages.push(m); known[m.id] = true; }
               });
               if (batch.length) changed = true;
+              (Array.isArray(syncData.changed) ? syncData.changed : [])
+                .forEach(function (m) {
+                  for (var i = 0; i < allMessages.length; i++) {
+                    if (allMessages[i].id === m.id) {
+                      if (allMessages[i].body !== m.body ||
+                          !!allMessages[i].deleted !== !!m.deleted ||
+                          allMessages[i].editedAt !== m.editedAt) {
+                        allMessages[i] = m;
+                        changed = true;
+                      }
+                      break;
+                    }
+                  }
+                });
               reactionsById = syncData.reactions || {};
               pinnedId = syncData.pinnedMessageId;
               syncCursor = syncData.nextCursor;
@@ -2670,12 +2767,62 @@ const CHAT_PAGE = `<!doctype html>
         roomPanelEl.hidden = !roomPanelEl.hidden;
         if (!roomPanelEl.hidden) {
           roomErrorEl.textContent = "";
+          renderCurrentRoomMembers();
           try { await loadRoomMemberChoices(); }
           catch (error) {
             if (error && error.status === 401) handleAuthFailure();
             else roomErrorEl.textContent = "참여자 목록을 불러오지 못했어요.";
           }
           roomNameEl.focus();
+        }
+      });
+
+      function renderCurrentRoomMembers() {
+        var listEl = el("room-current-members");
+        listEl.innerHTML = "";
+        (participants || []).forEach(function (participant) {
+          var chip = document.createElement("label");
+          chip.textContent = participant.displayName +
+            (participant.kind === "agent" ? " (AI)" : "");
+          listEl.appendChild(chip);
+        });
+        el("room-members-hint").textContent =
+          "지금 방 참여자 " + (participants || []).length + "명";
+        el("room-delete").hidden = ROOM_ID === "lobby";
+      }
+
+      el("room-rename").addEventListener("click", async function () {
+        var current = myRooms.filter(function (r) { return r.id === ROOM_ID; })[0];
+        var next = window.prompt("방 이름 바꾸기", current ? current.name : "");
+        if (next === null || !next.trim()) return;
+        try {
+          await api("/api/rooms/" + encodeURIComponent(ROOM_ID), {
+            method: "PATCH",
+            body: JSON.stringify({ name: next.trim() })
+          });
+          await loadRooms();
+          renderCurrentRoomMembers();
+        } catch (error) {
+          if (error && error.status === 401) handleAuthFailure();
+          else roomErrorEl.textContent = "방 이름을 바꾸지 못했어요.";
+        }
+      });
+
+      el("room-delete").addEventListener("click", async function () {
+        if (!window.confirm("이 방과 모든 메시지를 삭제할까요? 되돌릴 수 없어요.")) return;
+        try {
+          await api("/api/rooms/" + encodeURIComponent(ROOM_ID), {
+            method: "DELETE"
+          });
+          roomPanelEl.hidden = true;
+          ROOM_ID = "lobby";
+          try { localStorage.setItem(ROOM_STORAGE_KEY, ROOM_ID); } catch (e) {}
+          resetRoomState();
+          await loadRooms();
+          refresh(true);
+        } catch (error) {
+          if (error && error.status === 401) handleAuthFailure();
+          else roomErrorEl.textContent = "방을 삭제하지 못했어요.";
         }
       });
 

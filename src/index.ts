@@ -10,6 +10,8 @@
  *   POST /api/rooms                       admin: create room { name, id?, member_ids? }
  *   POST /api/rooms/:id/members           admin: add member { participant_id }
  *   DELETE /api/rooms/:id/members/:pid    admin: remove from this room
+ *   PATCH /api/rooms/:id                  admin: rename room { name }
+ *   DELETE /api/rooms/:id                 admin: delete room (not lobby)
  *   GET  /api/rooms/:id/messages          for clients that speak plain HTTP
  *   POST /api/rooms/:id/messages          (the Muse client in client/)
  *   GET  /api/rooms/:id/status
@@ -24,6 +26,8 @@
  *   POST /api/rooms/:id/read              advance my read receipt
  *   POST /api/rooms/:id/pin               admin: pin notice { message_id }
  *   DELETE /api/rooms/:id/pin             admin: unpin notice
+ *   PATCH /api/rooms/:id/messages/:mid    author: edit { text }
+ *   DELETE /api/rooms/:id/messages/:mid   author or admin: soft delete
  *   POST /api/rooms/:id/messages/:mid/reactions    react { emoji }
  *   DELETE /api/rooms/:id/messages/:mid/reactions  remove my reaction
  *   POST /api/rooms/:id/files             upload one file (multipart)
@@ -32,6 +36,8 @@
  *                                         unattached uploads
  *   (messages GET accepts ?tag= and ?q= filters; POST accepts reply_to
  *    and attachment_ids from the upload route)
+ *   GET/POST /api/webhooks                admin: webhook subscriptions
+ *   DELETE /api/webhooks/:id              admin: remove subscription
  *   POST /api/approvals                   agent/admin: approval request
  *                                         -> Telegram [승인][재검토][거절]
  *   GET  /api/approvals?status=pending    list (requester or admin)
@@ -68,6 +74,20 @@ import { cleanupUnattachedFiles, downloadFile, uploadFile } from "./files.js";
 import { buildMcpServer } from "./mcp.js";
 import { notifyMention } from "./notify.js";
 import {
+  authorizationServerMetadata,
+  authorizePage,
+  authorizeSubmit,
+  protectedResourceMetadata,
+  registerClient,
+  tokenEndpoint,
+} from "./oauth.js";
+import {
+  createWebhook,
+  deleteWebhook,
+  dispatchWebhooks,
+  listWebhooks,
+} from "./webhooks.js";
+import {
   createParticipant,
   deleteParticipant,
   listParticipants,
@@ -79,6 +99,9 @@ import {
 import {
   addRoomMember,
   createRoom,
+  deleteMessage,
+  deleteRoom,
+  editMessage,
   listRooms,
   listTags,
   markRead,
@@ -86,6 +109,7 @@ import {
   reactToMessage,
   readMessages,
   removeRoomMember,
+  renameRoom,
   RoomError,
   roomPulse,
   roomStatus,
@@ -154,14 +178,23 @@ function secretEquals(a: string, b: string): boolean {
   }
 }
 
-function unauthorized(): Response {
-  return json(
-    {
+function unauthorized(request?: Request): Response {
+  const origin = request ? new URL(request.url).origin : "";
+  return new Response(
+    JSON.stringify({
       error:
-        "Missing or unknown bearer token. Send 'Authorization: Bearer <token>' " +
-        "or use the /t/<token>/mcp URL form.",
+        "Missing or unknown bearer credential. Send an Authorization " +
+        "header, use the /t/<credential>/mcp URL form, or connect " +
+        "via OAuth 2.1.",
+    }),
+    {
+      status: 401,
+      headers: {
+        "content-type": "application/json",
+        "www-authenticate":
+          `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+      },
     },
-    401,
   );
 }
 
@@ -361,6 +394,43 @@ async function handleApi(
     return json({ ok: true });
   }
 
+  if (parts[1] === "webhooks" && parts.length === 2) {
+    if (request.method === "GET") {
+      return json({ webhooks: await listWebhooks(env, participant) });
+    }
+    if (request.method === "POST") {
+      const payload = (await readJsonBody(request)) as {
+        url?: unknown;
+        room_id?: unknown;
+        roomId?: unknown;
+        events?: unknown;
+      } | null;
+      if (typeof payload?.url !== "string") {
+        throw new RoomError(
+          'Body must be JSON: { "url": "https://...", "room_id"?: "...", "events"?: [...] }',
+        );
+      }
+      const roomId = payload.room_id ?? payload.roomId;
+      const created = await createWebhook(env, participant, {
+        url: payload.url,
+        roomId: typeof roomId === "string" ? roomId : null,
+        events: Array.isArray(payload.events)
+          ? payload.events.filter((v): v is string => typeof v === "string")
+          : undefined,
+      });
+      return json(created, 201);
+    }
+  }
+  if (
+    parts[1] === "webhooks" &&
+    parts.length === 3 &&
+    request.method === "DELETE"
+  ) {
+    return json(
+      await deleteWebhook(env, participant, decodeURIComponent(parts[2])),
+    );
+  }
+
   if (parts.length === 2 && parts[1] === "rooms" && request.method === "GET") {
     return json({ rooms: await listRooms(env, participant) });
   }
@@ -481,6 +551,7 @@ async function handleApi(
         attachmentIds,
       );
       notifyMention(env, ctx, sent);
+      dispatchWebhooks(env, ctx, "message.created", sent);
       return json({ sent }, 201);
     }
     if (action === "files" && request.method === "POST") {
@@ -535,6 +606,53 @@ async function handleApi(
     }
     if (action === "pin" && request.method === "DELETE") {
       return json(await pinMessage(env, participant, roomId, null));
+    }
+  }
+
+  if (parts.length === 3 && parts[1] === "rooms") {
+    const roomId = decodeURIComponent(parts[2]);
+    if (request.method === "PATCH") {
+      const payload = (await readJsonBody(request)) as {
+        name?: unknown;
+      } | null;
+      if (typeof payload?.name !== "string") {
+        throw new RoomError('Body must be JSON: { "name": "..." }');
+      }
+      return json({ room: await renameRoom(env, participant, roomId, payload.name) });
+    }
+    if (request.method === "DELETE") {
+      return json(await deleteRoom(env, participant, roomId));
+    }
+  }
+
+  // /api/rooms/:id/messages/:messageId — edit (author) / delete
+  if (
+    parts.length === 5 &&
+    parts[1] === "rooms" &&
+    parts[3] === "messages"
+  ) {
+    const roomId = decodeURIComponent(parts[2]);
+    const messageId = Number(parts[4]);
+    if (!Number.isInteger(messageId) || messageId <= 0) {
+      throw new RoomError("Message id must be a positive integer.");
+    }
+    if (request.method === "PATCH") {
+      const payload = (await readJsonBody(request)) as {
+        text?: unknown;
+      } | null;
+      if (typeof payload?.text !== "string") {
+        throw new RoomError('Body must be JSON: { "text": "..." }');
+      }
+      const edited = await editMessage(
+        env, participant, roomId, messageId, payload.text,
+      );
+      dispatchWebhooks(env, ctx, "message.edited", edited);
+      return json({ message: edited });
+    }
+    if (request.method === "DELETE") {
+      const deleted = await deleteMessage(env, participant, roomId, messageId);
+      dispatchWebhooks(env, ctx, "message.deleted", deleted);
+      return json({ message: deleted });
     }
   }
 
@@ -595,6 +713,29 @@ export default {
       return chatPageResponse(request);
     }
 
+    // OAuth 2.1 discovery + authorization server (src/oauth.ts).
+    if (
+      url.pathname === "/.well-known/oauth-protected-resource" ||
+      url.pathname === "/.well-known/oauth-protected-resource/mcp"
+    ) {
+      return protectedResourceMetadata(url.origin);
+    }
+    if (url.pathname === "/.well-known/oauth-authorization-server") {
+      return authorizationServerMetadata(url.origin);
+    }
+    if (url.pathname === "/oauth/register" && request.method === "POST") {
+      return registerClient(env, request);
+    }
+    if (url.pathname === "/oauth/authorize" && request.method === "GET") {
+      return authorizePage(env, url);
+    }
+    if (url.pathname === "/oauth/authorize" && request.method === "POST") {
+      return authorizeSubmit(env, request);
+    }
+    if (url.pathname === "/oauth/token" && request.method === "POST") {
+      return tokenEndpoint(env, request);
+    }
+
     if (url.pathname === "/health") {
       return json({ ok: true, service: "duet-room", version: VERSION });
     }
@@ -652,7 +793,7 @@ export default {
     }
 
     const participant = await authenticate(env, request);
-    if (!participant) return unauthorized();
+    if (!participant) return unauthorized(request);
 
     try {
       return isMcp

@@ -1,5 +1,50 @@
 # Changelog
 
+## v1.0.0 — OAuth 2.1, webhooks, room management, message edit/delete
+
+- **OAuth 2.1 authorization server** for the MCP endpoint: discovery
+  (`/.well-known/oauth-protected-resource`,
+  `/.well-known/oauth-authorization-server`), dynamic client
+  registration, authorization code with required PKCE S256, opaque
+  access tokens (1h) and rotating refresh tokens (30d) bound to a
+  participant. The consent page takes the participant's existing
+  token once; MCP 401s carry `WWW-Authenticate` resource metadata.
+  Token-in-URL and bearer participant tokens keep working.
+- **Webhooks**: admins register subscriptions
+  (`POST/GET/DELETE /api/webhooks`) for `message.created`,
+  `message.edited`, `message.deleted`, optionally per room.
+  Deliveries are HMAC-SHA256 signed (`x-duet-signature`), best
+  effort in the background, and auto-disable after 20 consecutive
+  failures. See `examples/webhook-receiver.mjs`.
+- **Polling helper**: `muse-room watch [room]` prints new, edited
+  and deleted messages as JSON lines; `examples/polling-agent.mjs`
+  is a generic resident-agent skeleton.
+- **Room management**: admins can rename a room
+  (`PATCH /api/rooms/:id`) and delete a room with everything in it
+  (`DELETE /api/rooms/:id`; the lobby is protected). The web UI
+  room panel shows current members, rename and delete.
+- Migrations `0010_webhooks.sql` and `0011_oauth.sql`. Apply all
+  pending migrations (0009-0011) before deploying the Worker.
+
+### Message edit and delete (also in this release)
+
+- Authors can edit their own messages (`PATCH
+  /api/rooms/:id/messages/:mid`, MCP `edit_message`, 수정 button in
+  the web UI). The message keeps its id, gains an `editedAt` marker
+  (수정됨 in the UI), and mentions are re-parsed. Nobody, not even an
+  admin, edits someone else's words.
+- Authors, or an admin moderating, can delete a message (`DELETE`
+  on the same path, MCP `delete_message`, 삭제 button). Deletion is
+  a soft tombstone: the body is cleared, attachments and mentions
+  are hidden, a pinned message is unpinned, and replies still point
+  at it showing "삭제된 메시지예요".
+- `GET /api/rooms/:id/sync` now also returns `changed` (recently
+  edited/deleted messages) so polling clients merge changes to
+  messages they already have.
+- Migration `0009_message_edit_delete.sql` adds `edited_at` and
+  `deleted_at` to messages. Apply it before deploying the Worker:
+  message reads select the new columns on every request.
+
 ## v0.13.0 — room creation
 
 - Admins can create rooms: `POST /api/rooms` (name, optional slug id,

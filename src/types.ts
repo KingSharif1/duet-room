@@ -113,6 +113,8 @@ export interface QuotedMessage {
   /** "human" | "agent" — who wrote the quoted message. */
   authorKind: "human" | "agent";
   body: string;
+  /** True when the quoted message was deleted; body is empty. */
+  deleted?: boolean;
 }
 
 /** One file attached to a message (bytes live in KV; see src/files.ts). */
@@ -143,6 +145,10 @@ export interface Message {
   authorKind: "human" | "agent";
   body: string;
   createdAt: string;
+  /** Set when the author edited the message after sending. */
+  editedAt: string | null;
+  /** Soft-deleted tombstone: body is empty, attachments hidden. */
+  deleted: boolean;
   /** Id of the quoted message this replies to, if any. */
   replyTo: number | null;
   replyToMessage: QuotedMessage | null;
@@ -218,4 +224,10 @@ export interface RoomSync {
   /** Reaction summaries by message id; absent id = no reactions. */
   reactions: Record<string, ReactionSummary[]>;
   pinnedMessageId: number | null;
+  /**
+   * Recently edited or deleted messages (newest change first, capped),
+   * so polling clients can merge changes to messages they already
+   * have. Cursor reads alone never revisit old ids.
+   */
+  changed: Message[];
 }

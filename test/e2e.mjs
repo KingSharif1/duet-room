@@ -128,6 +128,19 @@ const telegramMock = createServer((req, res) => {
   });
 });
 await new Promise((resolve) => telegramMock.listen(0, "127.0.0.1", resolve));
+// Mock webhook receiver: records deliveries with headers for the
+// signature checks in the webhook section.
+const webhookCalls = [];
+const webhookMock = createServer((req, res) => {
+  let raw = "";
+  req.on("data", (d) => (raw += d));
+  req.on("end", () => {
+    webhookCalls.push({ headers: req.headers, raw });
+    res.writeHead(200).end("ok");
+  });
+});
+await new Promise((resolve) => webhookMock.listen(0, "127.0.0.1", resolve));
+const webhookBase = `http://127.0.0.1:${webhookMock.address().port}`;
 const telegramBase = `http://127.0.0.1:${telegramMock.address().port}`;
 const TELEGRAM_CHAT_ID = "424242";
 
@@ -166,7 +179,7 @@ try {
   check("web chat UI is served at /",
     home.status === 200 &&
       (home.headers.get("cache-control") ?? "").includes("no-store") &&
-      homeHtml.includes("v0.13.0") &&
+      homeHtml.includes("v1.0.0") &&
       homeHtml.includes("js-error-banner") &&
       homeHtml.includes("unhandledrejection") &&
       homeHtml.includes("오류: ") &&
@@ -261,7 +274,7 @@ try {
     (home.headers.get("content-security-policy") ?? "").includes("frame-ancestors 'none'") &&
       home.headers.get("x-frame-options") === "DENY");
   const health = await fetch(`${BASE}/health`).then((r) => r.json());
-  check("health reports version 0.13.0", health.ok === true && health.version === "0.13.0");
+  check("health reports version 1.0.0", health.ok === true && health.version === "1.0.0");
 
   console.log("\n--- conversation transcript ---");
 
@@ -1699,7 +1712,7 @@ try {
       readTool.description.includes("NOT the beginning") &&
       readTool.inputSchema.properties.since.default === undefined);
 
-  // 10f. Reads larger than D1's 100 bound-parameter cap (v0.13.0):
+  // 10f. Reads larger than D1 bound-parameter cap (v0.12.1 hotfix):
   // enrichMessages batches its IN (...) lookups, so a room past 100
   // messages still loads in the web UI (which fetches limit=200).
   for (let i = 0; i < 105; i++) {
@@ -1802,6 +1815,237 @@ try {
   const cliRooms = museCli(["rooms"]);
   check("CLI rooms lists the new room", cliRooms.includes(roomId));
 
+  // 10h. Message edit/delete (v0.14): author edits, author/admin
+  // deletes, tombstone keeps replies and sync propagation works.
+  const editTarget = await rest(TOKENS.muse, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: `수정 전 원본 (${MARK})` }),
+  });
+  const editId = editTarget.data.sent.id;
+  const otherEdit = await rest(TOKENS.duet, `/api/rooms/lobby/messages/${editId}`, {
+    method: "PATCH", body: JSON.stringify({ text: "남이 수정" }),
+  });
+  check("non-author cannot edit (403)", otherEdit.status === 403);
+  const adminEdit = await rest(TOKENS.user, `/api/rooms/lobby/messages/${editId}`, {
+    method: "PATCH", body: JSON.stringify({ text: "관리자가 수정" }),
+  });
+  check("admin cannot edit someone else's message (403)", adminEdit.status === 403);
+  const edited = await rest(TOKENS.muse, `/api/rooms/lobby/messages/${editId}`, {
+    method: "PATCH", body: JSON.stringify({ text: `수정 후 본문 @duet (${MARK})` }),
+  });
+  check("author edits own message with editedAt",
+    edited.status === 200 && edited.data.message.body.includes("수정 후 본문") &&
+      !!edited.data.message.editedAt && edited.data.message.mentions.includes("duet"));
+  const emptyEdit = await rest(TOKENS.muse, `/api/rooms/lobby/messages/${editId}`, {
+    method: "PATCH", body: JSON.stringify({ text: "   " }),
+  });
+  check("empty edit is rejected (400)", emptyEdit.status === 400);
+  const syncChanged = await rest(TOKENS.duet, `/api/rooms/lobby/sync?since=${editId}&limit=5`);
+  check("sync propagates edits via changed",
+    syncChanged.data.changed.some((m) => m.id === editId && m.body.includes("수정 후 본문")));
+  const replyToEdit = await rest(TOKENS.duet, "/api/rooms/lobby/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: `인용 답장 (${MARK})`, reply_to: editId }),
+  });
+  check("reply to edited message works", replyToEdit.status === 201);
+  const otherDelete = await rest(TOKENS.duet, `/api/rooms/lobby/messages/${editId}`, {
+    method: "DELETE",
+  });
+  check("non-author non-admin cannot delete (403)", otherDelete.status === 403);
+  const deletedMsg = await rest(TOKENS.muse, `/api/rooms/lobby/messages/${editId}`, {
+    method: "DELETE",
+  });
+  check("author deletes own message (tombstone)",
+    deletedMsg.status === 200 && deletedMsg.data.message.deleted === true &&
+      deletedMsg.data.message.body === "");
+  const deleteAgain = await rest(TOKENS.muse, `/api/rooms/lobby/messages/${editId}`, {
+    method: "DELETE",
+  });
+  check("delete is idempotent", deleteAgain.status === 200);
+  const editDeleted = await rest(TOKENS.muse, `/api/rooms/lobby/messages/${editId}`, {
+    method: "PATCH", body: JSON.stringify({ text: "되살리기" }),
+  });
+  check("deleted message cannot be edited (404)", editDeleted.status === 404);
+  const readAfterDelete = await rest(TOKENS.user,
+    `/api/rooms/lobby/messages?since=${editId - 1}&limit=5`);
+  const tombstone = readAfterDelete.data.messages.find((m) => m.id === editId);
+  const quoting = readAfterDelete.data.messages.find((m) => m.id === replyToEdit.data.sent.id);
+  check("tombstone reads back deleted, quote body cleared",
+    !!tombstone && tombstone.deleted === true && tombstone.body === "" &&
+      !!quoting && quoting.replyToMessage.deleted === true &&
+      quoting.replyToMessage.body === "");
+  const searchDeleted = await rest(TOKENS.user,
+    `/api/rooms/lobby/messages?q=${encodeURIComponent("수정 후 본문")}`);
+  check("deleted body no longer searchable",
+    !searchDeleted.data.messages.some((m) => m.id === editId));
+  const adminDeleteTarget = await rest(TOKENS.duet, "/api/rooms/lobby/messages", {
+    method: "POST", body: JSON.stringify({ text: `관리자 삭제 대상 (${MARK})` }),
+  });
+  const adminDeleted = await rest(TOKENS.user,
+    `/api/rooms/lobby/messages/${adminDeleteTarget.data.sent.id}`, { method: "DELETE" });
+  check("admin can delete any message",
+    adminDeleted.status === 200 && adminDeleted.data.message.deleted === true);
+
+  // 10i. Webhooks, room rename/delete, OAuth 2.1 (v0.15/v1.0).
+  const nonAdminHook = await rest(TOKENS.muse, "/api/webhooks", {
+    method: "POST", body: JSON.stringify({ url: `${webhookBase}/hook` }),
+  });
+  check("non-admin cannot create webhook (403)", nonAdminHook.status === 403);
+  const badHookUrl = await rest(TOKENS.user, "/api/webhooks", {
+    method: "POST", body: JSON.stringify({ url: "http://example.com/hook" }),
+  });
+  check("webhook url must be https (400)", badHookUrl.status === 400);
+  const hook = await rest(TOKENS.user, "/api/webhooks", {
+    method: "POST",
+    body: JSON.stringify({ url: `${webhookBase}/hook`, room_id: "lobby" }),
+  });
+  check("admin creates webhook, secret shown once",
+    hook.status === 201 && !!hook.data.secret && !!hook.data.webhook.id);
+  const hookBaseline = webhookCalls.length;
+  const hookMsg = await rest(TOKENS.muse, "/api/rooms/lobby/messages", {
+    method: "POST", body: JSON.stringify({ text: `웹훅 테스트 (${MARK})` }),
+  });
+  for (let i = 0; i < 20 && webhookCalls.length === hookBaseline; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  const delivery = webhookCalls[hookBaseline];
+  const { createHash: ch2, createHmac } = await import("node:crypto");
+  const expectedSig = "sha256=" + createHmac(
+    "sha256", ch2("sha256").update(hook.data.secret).digest("hex"),
+  ).update(delivery?.raw ?? "").digest("hex");
+  check("webhook delivers signed message.created",
+    !!delivery && delivery.headers["x-duet-event"] === "message.created" &&
+      delivery.headers["x-duet-signature"] === expectedSig &&
+      JSON.parse(delivery.raw).message.id === hookMsg.data.sent.id);
+  const hookList = await rest(TOKENS.user, "/api/webhooks");
+  check("webhook list shows last status, no secret",
+    hookList.data.webhooks.some((w) => w.id === hook.data.webhook.id) &&
+      !JSON.stringify(hookList.data).includes(hook.data.secret));
+  const hookDeleted = await rest(TOKENS.user,
+    `/api/webhooks/${hook.data.webhook.id}`, { method: "DELETE" });
+  check("webhook deleted", hookDeleted.data.deleted === true);
+
+  const renameTarget = await rest(TOKENS.user, "/api/rooms", {
+    method: "POST",
+    body: JSON.stringify({ name: "임시 방", id: `tmp-${MARK.slice(-6)}` }),
+  });
+  const tmpRoomId = renameTarget.data.room.id;
+  const nonAdminRename = await rest(TOKENS.muse, `/api/rooms/${tmpRoomId}`, {
+    method: "PATCH", body: JSON.stringify({ name: "해킹" }),
+  });
+  check("non-admin cannot rename room (403)", nonAdminRename.status === 403);
+  const renamedRoom = await rest(TOKENS.user, `/api/rooms/${tmpRoomId}`, {
+    method: "PATCH", body: JSON.stringify({ name: "이름 바꾼 방" }),
+  });
+  check("admin renames room",
+    renamedRoom.status === 200 && renamedRoom.data.room.name === "이름 바꾼 방");
+  const deleteLobby = await rest(TOKENS.user, "/api/rooms/lobby", {
+    method: "DELETE",
+  });
+  check("lobby cannot be deleted (400)", deleteLobby.status === 400);
+  const roomDeleted = await rest(TOKENS.user, `/api/rooms/${tmpRoomId}`, {
+    method: "DELETE",
+  });
+  const roomsAfterDelete = await rest(TOKENS.user, "/api/rooms");
+  check("admin deletes room",
+    roomDeleted.data.deleted === true &&
+      !roomsAfterDelete.data.rooms.some((r) => r.id === tmpRoomId));
+
+  const prm = await (await fetch(`${BASE}/.well-known/oauth-protected-resource`)).json();
+  const asm = await (await fetch(`${BASE}/.well-known/oauth-authorization-server`)).json();
+  check("oauth discovery metadata",
+    prm.resource === `${BASE}/mcp` && asm.code_challenge_methods_supported.includes("S256"));
+  const unauth = await fetch(`${BASE}/mcp`, { method: "POST", body: "{}" });
+  check("mcp 401 carries resource_metadata",
+    unauth.status === 401 &&
+      (unauth.headers.get("www-authenticate") ?? "").includes("oauth-protected-resource"));
+  const reg = await (await fetch(`${BASE}/oauth/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      client_name: "e2e client",
+      redirect_uris: ["http://127.0.0.1:9999/callback"],
+    }),
+  })).json();
+  check("dynamic client registration", !!reg.client_id);
+  const verifier = "e2e-verifier-" + MARK + "-0123456789abcdef";
+  const challenge = ch2("sha256").update(verifier).digest("base64url");
+  const authParams = new URLSearchParams({
+    client_id: reg.client_id,
+    redirect_uri: "http://127.0.0.1:9999/callback",
+    response_type: "code",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    scope: "mcp",
+    state: "xyz",
+  });
+  const authPage = await fetch(`${BASE}/oauth/authorize?${authParams}`);
+  check("authorize page renders consent form",
+    authPage.status === 200 && (await authPage.text()).includes("연결 승인"));
+  const authForm = new URLSearchParams(authParams);
+  authForm.set("token", TOKENS.duet);
+  const authSubmit = await fetch(`${BASE}/oauth/authorize`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: authForm,
+    redirect: "manual",
+  });
+  const location = authSubmit.headers.get("location") ?? "";
+  const code = new URL(location).searchParams.get("code");
+  check("authorize issues code with state",
+    authSubmit.status === 302 && !!code &&
+      new URL(location).searchParams.get("state") === "xyz");
+  const tokenRes = await (await fetch(`${BASE}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      client_id: reg.client_id,
+      redirect_uri: "http://127.0.0.1:9999/callback",
+      code_verifier: verifier,
+    }),
+  })).json();
+  check("token exchange returns access+refresh",
+    !!tokenRes.access_token && !!tokenRes.refresh_token &&
+      tokenRes.token_type === "Bearer");
+  const meViaOauth = await rest(tokenRes.access_token, "/api/me");
+  check("oauth access token resolves to participant",
+    meViaOauth.status === 200 && meViaOauth.data.participant.id === "duet");
+  const codeReuse = await fetch(`${BASE}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      client_id: reg.client_id,
+      redirect_uri: "http://127.0.0.1:9999/callback",
+      code_verifier: verifier,
+    }),
+  });
+  check("authorization code is single-use", codeReuse.status === 400);
+  const refreshed = await (await fetch(`${BASE}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: tokenRes.refresh_token,
+      client_id: reg.client_id,
+    }),
+  })).json();
+  check("refresh rotates tokens",
+    !!refreshed.access_token && refreshed.refresh_token !== tokenRes.refresh_token);
+  const refreshReuse = await fetch(`${BASE}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: tokenRes.refresh_token,
+      client_id: reg.client_id,
+    }),
+  });
+  check("old refresh token is revoked after rotation", refreshReuse.status === 400);
+
   await duet2.close();
 
   console.log("--- end transcript ---\n");
@@ -1814,6 +2058,7 @@ try {
   // signalling only the wrapper leaves the server holding the port.
   try { process.kill(-server.pid, "SIGTERM"); } catch { server.kill("SIGTERM"); }
   telegramMock.close();
+  webhookMock.close();
   rmSync(stateDir, { recursive: true, force: true });
 }
 

@@ -131,11 +131,13 @@ interface MessageRow {
   body: string;
   reply_to: number | null;
   created_at: string;
+  edited_at: string | null;
+  deleted_at: string | null;
 }
 
 const MESSAGE_COLUMNS = `msg.id, msg.room_id, msg.author_id,
   p.display_name AS author_name, p.kind AS author_kind,
-  msg.body, msg.reply_to, msg.created_at`;
+  msg.body, msg.reply_to, msg.created_at, msg.edited_at, msg.deleted_at`;
 
 /**
  * Hashtags in a message body, e.g. "#회의 #todo" -> ["회의", "todo"].
@@ -393,6 +395,83 @@ export async function removeRoomMember(
   return { roomId, participantId, memberIds: await roomMemberIds(env, roomId) };
 }
 
+/** Rename a room (admin only). The id never changes. */
+export async function renameRoom(
+  env: Env,
+  admin: Participant,
+  roomId: string,
+  name: string,
+): Promise<Room> {
+  if (!admin.isAdmin) {
+    throw new RoomError("Only an admin can rename a room.", 403);
+  }
+  const trimmed = name.trim();
+  if (!trimmed) throw new RoomError("Room name must not be empty.");
+  if (trimmed.length > 80) {
+    throw new RoomError("Room name must be at most 80 characters.");
+  }
+  const existing = await env.DB.prepare(
+    `SELECT id, name, created_at, pinned_message_id FROM rooms WHERE id = ?`,
+  )
+    .bind(roomId)
+    .first<{ id: string; name: string; created_at: string; pinned_message_id: number | null }>();
+  if (!existing) throw new RoomError(`Room '${roomId}' not found.`, 404);
+  await env.DB.prepare(`UPDATE rooms SET name = ? WHERE id = ?`)
+    .bind(trimmed, roomId)
+    .run();
+  return { id: roomId, name: trimmed, createdAt: existing.created_at, pinnedMessageId: existing.pinned_message_id };
+}
+
+/**
+ * Delete a room and everything in it (admin only). The lobby cannot
+ * be deleted: it is the default room every invite lands in. This is
+ * destructive and irreversible. Attachment bytes are removed from
+ * KV first (best effort), then all rows in one batch.
+ */
+export async function deleteRoom(
+  env: Env,
+  admin: Participant,
+  roomId: string,
+): Promise<{ deleted: boolean }> {
+  if (!admin.isAdmin) {
+    throw new RoomError("Only an admin can delete a room.", 403);
+  }
+  if (roomId === "lobby") {
+    throw new RoomError("The lobby cannot be deleted.", 400);
+  }
+  const existing = await env.DB.prepare(`SELECT id FROM rooms WHERE id = ?`)
+    .bind(roomId)
+    .first();
+  if (!existing) throw new RoomError(`Room '${roomId}' not found.`, 404);
+  if (env.FILES) {
+    const { results } = await env.DB.prepare(
+      `SELECT id FROM attachments WHERE room_id = ?`,
+    )
+      .bind(roomId)
+      .all<{ id: string }>();
+    await Promise.all(
+      results.map((row) => env.FILES!.delete(row.id).catch(() => {})),
+    );
+  }
+  await env.DB.batch([
+    env.DB.prepare(
+      `DELETE FROM reactions WHERE message_id IN
+         (SELECT id FROM messages WHERE room_id = ?)`,
+    ).bind(roomId),
+    env.DB.prepare(
+      `DELETE FROM message_mentions WHERE message_id IN
+         (SELECT id FROM messages WHERE room_id = ?)`,
+    ).bind(roomId),
+    env.DB.prepare(`DELETE FROM attachments WHERE room_id = ?`).bind(roomId),
+    env.DB.prepare(`UPDATE webhooks SET room_id = NULL WHERE room_id = ?`)
+      .bind(roomId),
+    env.DB.prepare(`DELETE FROM messages WHERE room_id = ?`).bind(roomId),
+    env.DB.prepare(`DELETE FROM room_members WHERE room_id = ?`).bind(roomId),
+    env.DB.prepare(`DELETE FROM rooms WHERE id = ?`).bind(roomId),
+  ]);
+  return { deleted: true };
+}
+
 async function roomMemberIds(env: Env, roomId: string): Promise<string[]> {
   const { results } = await env.DB.prepare(
     "SELECT participant_id FROM room_members WHERE room_id = ? ORDER BY participant_id",
@@ -467,15 +546,17 @@ async function enrichMessages(
       if (!quoteIds.length) return { results: [] as Array<{
         id: number; author_id: string; author_name: string;
         author_kind: "human" | "agent"; body: string;
+        deleted_at: string | null;
       }> };
       return selectInBatches<{
         id: number; author_id: string; author_name: string;
         author_kind: "human" | "agent"; body: string;
+        deleted_at: string | null;
       }>(
         env,
         (placeholders) =>
           `SELECT msg.id, msg.author_id, p.display_name AS author_name,
-                  p.kind AS author_kind, msg.body
+                  p.kind AS author_kind, msg.body, msg.deleted_at
              FROM messages msg
              JOIN participants p ON p.id = msg.author_id
             WHERE msg.id IN (${placeholders})`,
@@ -541,7 +622,8 @@ async function enrichMessages(
       q.id,
       {
         id: q.id, authorId: q.author_id, authorName: q.author_name,
-        authorKind: q.author_kind, body: q.body,
+        authorKind: q.author_kind, body: q.deleted_at ? "" : q.body,
+        deleted: q.deleted_at !== null,
       },
     ]),
   );
@@ -552,8 +634,10 @@ async function enrichMessages(
     authorId: r.author_id,
     authorName: r.author_name,
     authorKind: r.author_kind,
-    body: r.body,
+    body: r.deleted_at ? "" : r.body,
     createdAt: r.created_at,
+    editedAt: r.edited_at,
+    deleted: r.deleted_at !== null,
     replyTo: r.reply_to,
     replyToMessage: r.reply_to !== null ? (quotes.get(r.reply_to) ?? null) : null,
     reactions: [...(reactionsByMessage.get(r.id)?.values() ?? [])],
@@ -561,8 +645,8 @@ async function enrichMessages(
       (m) => m.participant_id !== r.author_id && m.last_read_message_id < r.id,
     ).length,
     pinned: room.pinnedMessageId === r.id,
-    mentions: mentionsByMessage.get(r.id) ?? [],
-    attachments: attachmentsByMessage.get(r.id) ?? [],
+    mentions: r.deleted_at ? [] : (mentionsByMessage.get(r.id) ?? []),
+    attachments: r.deleted_at ? [] : (attachmentsByMessage.get(r.id) ?? []),
   }));
 }
 
@@ -888,6 +972,116 @@ export async function sendMessage(
 }
 
 /**
+ * Edit the caller's own message. Only the author may edit (not even
+ * an admin edits someone else's words); deleted messages stay deleted.
+ * Mentions are re-parsed from the new body.
+ */
+export async function editMessage(
+  env: Env,
+  participant: Participant,
+  roomId: string,
+  messageId: number,
+  text: string,
+): Promise<Message> {
+  const room = await requireMembership(env, participant, roomId);
+  const existing = await fetchMessageRow(env, roomId, messageId);
+  if (!existing || existing.deleted_at) {
+    throw new RoomError(`Message ${messageId} not found in room '${roomId}'.`, 404);
+  }
+  if (existing.author_id !== participant.id) {
+    throw new RoomError("Only the author can edit a message.", 403);
+  }
+  const body = text.trim();
+  if (!body) throw new RoomError("Message text must not be empty.");
+  if (body.length > MAX_MESSAGE_CHARS) {
+    throw new RoomError(
+      `Message is ${body.length} chars; limit is ${MAX_MESSAGE_CHARS}.`,
+    );
+  }
+  await env.DB.prepare(
+    `UPDATE messages SET body = ?, edited_at = datetime('now') WHERE id = ?`,
+  )
+    .bind(body, messageId)
+    .run();
+  const { results: memberRows } = await env.DB.prepare(
+    `SELECT p.id, p.display_name, p.aliases
+       FROM room_members m
+       JOIN participants p ON p.id = m.participant_id
+      WHERE m.room_id = ? AND p.deleted_at IS NULL`,
+  )
+    .bind(roomId)
+    .all<{ id: string; display_name: string; aliases: string }>();
+  const mentioned = parseMentions(
+    body,
+    memberRows.map((m) => ({
+      id: m.id,
+      displayName: m.display_name,
+      aliases: parseAliases(m.aliases),
+    })),
+  );
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM message_mentions WHERE message_id = ?`)
+      .bind(messageId),
+    ...mentioned.map((participantId) =>
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO message_mentions (message_id, participant_id)
+         VALUES (?, ?)`,
+      ).bind(messageId, participantId),
+    ),
+  ]);
+  const stored = await fetchMessageRow(env, roomId, messageId);
+  const [message] = await enrichMessages(env, room, stored ? [stored] : []);
+  return message;
+}
+
+/**
+ * Soft-delete a message: the author, or an admin moderating. The row
+ * stays as a tombstone (replies and cursors keep working) with the
+ * body cleared; a pinned message is unpinned. Idempotent.
+ */
+export async function deleteMessage(
+  env: Env,
+  participant: Participant,
+  roomId: string,
+  messageId: number,
+): Promise<Message> {
+  const room = await requireMembership(env, participant, roomId);
+  const existing = await fetchMessageRow(env, roomId, messageId);
+  if (!existing) {
+    throw new RoomError(`Message ${messageId} not found in room '${roomId}'.`, 404);
+  }
+  if (existing.author_id !== participant.id && !participant.isAdmin) {
+    throw new RoomError(
+      "Only the author or an admin can delete a message.",
+      403,
+    );
+  }
+  if (!existing.deleted_at) {
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE messages
+            SET body = '', deleted_at = datetime('now')
+          WHERE id = ?`,
+      ).bind(messageId),
+      env.DB.prepare(
+        `UPDATE rooms SET pinned_message_id = NULL
+          WHERE id = ? AND pinned_message_id = ?`,
+      ).bind(roomId, messageId),
+      env.DB.prepare(`DELETE FROM message_mentions WHERE message_id = ?`)
+        .bind(messageId),
+    ]);
+  }
+  const stored = await fetchMessageRow(env, roomId, messageId);
+  const freshRoom = {
+    ...room,
+    pinnedMessageId:
+      room.pinnedMessageId === messageId ? null : room.pinnedMessageId,
+  };
+  const [message] = await enrichMessages(env, freshRoom, stored ? [stored] : []);
+  return message;
+}
+
+/**
  * Add/change the caller's reaction on a message, or remove it when
  * `emoji` is null. One reaction per participant per message.
  */
@@ -1158,11 +1352,25 @@ export async function syncRoom(
     summary.participantNames.push(r.display_name);
   }
 
+  const { results: changedRows } = await env.DB.prepare(
+    `SELECT ${MESSAGE_COLUMNS}
+       FROM messages msg
+       JOIN participants p ON p.id = msg.author_id
+      WHERE msg.room_id = ?
+        AND (msg.edited_at IS NOT NULL OR msg.deleted_at IS NOT NULL)
+      ORDER BY MAX(COALESCE(msg.edited_at, ''), COALESCE(msg.deleted_at, '')) DESC
+      LIMIT 200`,
+  )
+    .bind(roomId)
+    .all<MessageRow>();
+  const changed = await enrichMessages(env, room, changedRows);
+
   return {
     messages,
     nextCursor,
     hasMore: messages.length === cappedLimit,
     reactions,
     pinnedMessageId: room.pinnedMessageId,
+    changed,
   };
 }

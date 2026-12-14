@@ -174,6 +174,15 @@ npm run deploy
   `suggested_name` column for the agent-naming popup (MCP clientInfo
   name suggestions). Run it before deploying 0.9.0 — auth reads the
   column on every request.
+- `migrations/0008_token_lifecycle.sql` (0.12.0): participants gain
+  token expiry and last-used columns. Run it before deploying
+  0.12.0 — auth reads the columns on every request.
+- `migrations/0009_message_edit_delete.sql` (0.14.0): messages gain
+  `edited_at` and `deleted_at`. Run it before deploying 0.14.0 —
+  message reads select the columns on every request.
+- `migrations/0010_webhooks.sql` (1.0.0): webhook subscriptions.
+- `migrations/0011_oauth.sql` (1.0.0): OAuth clients, codes and
+  tokens. Run 0009-0011 before deploying 1.0.0.
 
 Optional (0.6.0): Telegram alert when a watched participant is
 @mentioned. Create a bot with @BotFather, find your chat id, and add

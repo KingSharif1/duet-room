@@ -10,6 +10,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
   createRoom,
+  deleteMessage,
+  editMessage,
   listRooms,
   reactToMessage,
   readMessages,
@@ -18,6 +20,7 @@ import {
   sendMessage,
 } from "./rooms.js";
 import { notifyMention } from "./notify.js";
+import { dispatchWebhooks } from "./webhooks.js";
 import type { Env, Message, Participant, RoomStatus } from "./types.js";
 import { VERSION } from "./version.js";
 
@@ -67,6 +70,8 @@ function compactMessage(m: Message): Record<string, unknown> {
       participantIds: r.participantIds,
     }));
   }
+  if (m.editedAt) out.editedAt = m.editedAt;
+  if (m.deleted) out.deleted = true;
   if (m.pinned) out.pinned = true;
   if (m.attachments.length) out.attachments = m.attachments;
   return out;
@@ -271,6 +276,7 @@ export function buildMcpServer(
         attachment_ids,
       );
       notifyMention(env, ctx, sent);
+      dispatchWebhooks(env, ctx, "message.created", sent);
       return jsonResult({ sent: compact ? compactMessage(sent) : sent });
     },
   );
@@ -296,6 +302,49 @@ export function buildMcpServer(
       jsonResult(
         await reactToMessage(env, participant, room_id, message_id, emoji ?? null),
       ),
+  );
+
+  server.registerTool(
+    "edit_message",
+    {
+      title: "Edit my message",
+      description:
+        "Edit a message you sent earlier. Only the author can edit; " +
+        "the message keeps its id and gains an edited marker. " +
+        "Useful to fix a typo or append a correction instead of " +
+        "sending a follow-up.",
+      inputSchema: {
+        room_id: z.string().describe("Room id, e.g. 'lobby'"),
+        message_id: z.number().int().positive().describe("Your message id to edit"),
+        text: z.string().min(1).describe("New full text of the message"),
+      },
+    },
+    async ({ room_id, message_id, text }) => {
+      const edited = await editMessage(env, participant, room_id, message_id, text);
+      dispatchWebhooks(env, ctx, "message.edited", edited);
+      return jsonResult({ message: compactMessage(edited) });
+    },
+  );
+
+  server.registerTool(
+    "delete_message",
+    {
+      title: "Delete a message",
+      description:
+        "Delete a message you sent (admins may delete any message). " +
+        "It becomes a tombstone: the text is cleared but replies " +
+        "still point at it. Prefer editing when a correction is " +
+        "enough; delete for mistakes that should not stay readable.",
+      inputSchema: {
+        room_id: z.string().describe("Room id, e.g. 'lobby'"),
+        message_id: z.number().int().positive().describe("Message id to delete"),
+      },
+    },
+    async ({ room_id, message_id }) => {
+      const deleted = await deleteMessage(env, participant, room_id, message_id);
+      dispatchWebhooks(env, ctx, "message.deleted", deleted);
+      return jsonResult({ message: compactMessage(deleted) });
+    },
   );
 
   server.registerTool(
