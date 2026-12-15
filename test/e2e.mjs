@@ -179,7 +179,7 @@ try {
   check("web chat UI is served at /",
     home.status === 200 &&
       (home.headers.get("cache-control") ?? "").includes("no-store") &&
-      homeHtml.includes("v1.0.0") &&
+      homeHtml.includes("v1.0.1") &&
       homeHtml.includes("js-error-banner") &&
       homeHtml.includes("unhandledrejection") &&
       homeHtml.includes("오류: ") &&
@@ -217,6 +217,11 @@ try {
     try { new Function(code); } catch { scriptsParse = false; }
   }
   check("served inline scripts parse", scriptsParse);
+  // Composer Enter must insert a newline, not send: no Enter-to-submit
+  // handler may be served (the @-mention popup Enter-to-pick stays).
+  check("composer Enter inserts a newline instead of sending",
+    homeHtml.includes("Enter inserts a newline") &&
+      !homeHtml.includes('event.key === "Enter" && !event.shiftKey'));
   // Attachment UX regressions (v0.7.1): file drops anywhere on the page
   // must attach instead of navigating the browser to the file, and the
   // composer buttons must stay visible (flex shrink guards).
@@ -274,7 +279,7 @@ try {
     (home.headers.get("content-security-policy") ?? "").includes("frame-ancestors 'none'") &&
       home.headers.get("x-frame-options") === "DENY");
   const health = await fetch(`${BASE}/health`).then((r) => r.json());
-  check("health reports version 1.0.0", health.ok === true && health.version === "1.0.0");
+  check("health reports version 1.0.1", health.ok === true && health.version === "1.0.1");
 
   console.log("\n--- conversation transcript ---");
 

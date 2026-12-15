@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## v1.0.1 — poll-room helper, composer Enter newline
+
+- Web composer: Enter now inserts a newline instead of sending, so a
+  stray keypad Enter cannot post a half-written message. Sending is
+  via the 보내기 button only (Enter still picks a mention in the
+  @-popup).
 
 - Added `client/poll-room.mjs` for scheduled checks via `/pulse`
   (PR #2 by @hunkyukang). It tracks each room separately, exits 10

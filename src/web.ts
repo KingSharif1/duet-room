@@ -2215,11 +2215,10 @@ const CHAT_PAGE = `<!doctype html>
             return;
           }
         }
-        if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-          event.preventDefault();
-          if (composerEl.requestSubmit) composerEl.requestSubmit();
-          else composerEl.dispatchEvent(new Event("submit", { cancelable: true }));
-        }
+        // Enter inserts a newline (default textarea behavior); sending
+        // is only via the 보내기 button, so a stray keypad Enter while
+        // composing cannot post a half-written message. The mention
+        // popup above still uses Enter to pick a participant.
       });
 
       async function sendText(text, attachmentIds) {
