@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2.1 — room member removal in web UI
+
+- Room panel now has a per-member "remove from this room" button (membership only; other rooms and the token stay intact).
+- Participant management removal is labeled "remove from server" and its confirmation explains it leaves every room and kills the token, pointing to the room panel for single-room removal.
 ## v1.2.0 — web UI polish
 
 - Agent avatars with per-type gradient colors (Muse, Claude,

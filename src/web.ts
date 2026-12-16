@@ -2550,7 +2550,7 @@ const CHAT_PAGE = `<!doctype html>
             var remove = document.createElement("button");
             remove.type = "button";
             remove.className = "danger-ghost";
-            remove.textContent = "내보내기";
+            remove.textContent = "서버에서 내보내기";
             remove.addEventListener("click", function () {
               removeParticipant(participant, remove);
             });
@@ -2666,7 +2666,7 @@ const CHAT_PAGE = `<!doctype html>
 
       async function removeParticipant(participant, button) {
         var ok = window.confirm(
-          participant.displayName + "님을 방에서 내보낼까요? 토큰은 바로 사용할 수 없게 돼요. 지난 메시지는 남아요."
+          participant.displayName + "님을 서버에서 내보낼까요? 모든 방에서 나가지고 토큰도 바로 사용할 수 없게 돼요. 한 방에서만 내보내려면 방 관리의 참여자 목록을 쓰세요. 지난 메시지는 남아요."
         );
         if (!ok) return;
         button.disabled = true;
@@ -2875,6 +2875,30 @@ const CHAT_PAGE = `<!doctype html>
           var chip = document.createElement("label");
           chip.textContent = participant.displayName +
             (participant.kind === "agent" ? " (AI)" : "");
+          if (me && me.isAdmin && participant.id !== me.id && !participant.isAdmin) {
+            var kick = document.createElement("button");
+            kick.type = "button";
+            kick.className = "danger-ghost";
+            kick.textContent = "이 방에서 내보내기";
+            kick.addEventListener("click", async function () {
+              var ok = window.confirm(participant.displayName +
+                "님을 이 방에서만 내보낼까요? 다른 방과 토큰은 그대로예요.");
+              if (!ok) return;
+              kick.disabled = true;
+              try {
+                await api("/api/rooms/" + encodeURIComponent(ROOM_ID) +
+                  "/members/" + encodeURIComponent(participant.id),
+                  { method: "DELETE" });
+                await refresh(true);
+                renderCurrentRoomMembers();
+              } catch (error) {
+                kick.disabled = false;
+                if (error && error.status === 401) handleAuthFailure();
+                else roomErrorEl.textContent = "내보내지 못했어요. 다시 시도해 주세요.";
+              }
+            });
+            chip.appendChild(kick);
+          }
           listEl.appendChild(chip);
         });
         el("room-members-hint").textContent =
