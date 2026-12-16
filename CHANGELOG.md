@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.3.2 — participant list mobile layout
+
+- Participant rows wrap on narrow screens instead of squeezing the name column into vertical text.
+- Token rotation prompt accepts typing "무기한" (no expiry) as well as leaving it blank.
 ## v1.3.1 — token rotation confirmation and stale-401 guard
 
 - Rotating a token now asks for confirmation first, naming the participant and warning that the old token dies immediately and the new one is shown once (own-token rotation notes other devices need the new token).

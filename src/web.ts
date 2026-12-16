@@ -478,9 +478,9 @@ const CHAT_PAGE = `<!doctype html>
     #admin-panel[hidden] { display: none; }
     #admin-panel h2 { margin: 0 0 4px; font-size: 16px; }
     #admin-panel .hint { margin: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1.5; }
-    .participant-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
-    .participant-row .who { flex: 1; min-width: 0; }
-    .participant-row .name { font-weight: 650; overflow-wrap: anywhere; }
+    .participant-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); }
+    .participant-row .who { flex: 1 1 180px; min-width: 0; }
+    .participant-row .name { font-weight: 650; overflow-wrap: anywhere; word-break: keep-all; }
     .participant-row .pid { color: var(--muted); font-size: 12px; }
     .participant-row .token-meta { color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
     .badge { flex: 0 0 auto; padding: 2px 8px; border-radius: 999px; background: #e8edf2; color: #34424f; font-size: 12px; font-weight: 650; }
@@ -2503,6 +2503,7 @@ const CHAT_PAGE = `<!doctype html>
         if (daysText === null) return;
         var body = {};
         var trimmed = daysText.trim();
+        if (trimmed === "무기한") trimmed = "";
         if (trimmed) {
           var days = Number(trimmed);
           if (!Number.isInteger(days) || days < 1 || days > 3650) {
