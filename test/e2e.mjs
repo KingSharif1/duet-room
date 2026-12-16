@@ -902,7 +902,7 @@ try {
 
   const mentionMsg2 = await rest(TOKENS.muse, "/api/rooms/lobby/messages", {
     method: "POST",
-    body: JSON.stringify({ text: `@재일님 확인했어요 @duet @Claude Duet (${MARK})` }),
+    body: JSON.stringify({ text: `@주인님 확인했어요 @duet @Claude Duet (${MARK})` }),
   });
   check("alias + id + display name mention, deduped",
     mentionMsg2.status === 201 &&
