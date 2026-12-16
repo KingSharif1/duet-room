@@ -260,11 +260,14 @@ export async function requireMembership(
 export async function listRooms(
   env: Env,
   participant: Participant,
-): Promise<Array<Room & { messageCount: number; lastActivityAt: string | null }>> {
+): Promise<Array<Room & { messageCount: number; lastActivityAt: string | null; unreadCount: number }>> {
   const { results } = await env.DB.prepare(
     `SELECT r.id, r.name, r.created_at, r.pinned_message_id, r.lounge,
             COUNT(msg.id) AS message_count,
-            MAX(msg.created_at) AS last_activity_at
+            MAX(msg.created_at) AS last_activity_at,
+            COALESCE(SUM(CASE WHEN msg.id > m.last_read_message_id
+                               AND msg.author_id <> m.participant_id
+                               AND msg.deleted_at IS NULL THEN 1 ELSE 0 END), 0) AS unread_count
        FROM rooms r
        JOIN room_members m ON m.room_id = r.id
        LEFT JOIN messages msg ON msg.room_id = r.id
@@ -281,6 +284,7 @@ export async function listRooms(
       lounge: number;
       message_count: number;
       last_activity_at: string | null;
+      unread_count: number;
     }>();
 
   return results.map((r) => ({
@@ -291,6 +295,7 @@ export async function listRooms(
     lounge: r.lounge === 1,
     messageCount: r.message_count,
     lastActivityAt: r.last_activity_at,
+    unreadCount: r.unread_count,
   }));
 }
 

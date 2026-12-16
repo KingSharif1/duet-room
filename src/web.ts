@@ -101,6 +101,24 @@ const CHAT_PAGE = `<!doctype html>
     .primary { background: #3b1e1e; color: #fff; }
     .header-btn { padding: 8px 11px; font-size: 13px; white-space: nowrap; }
     #room-select { max-width: 42vw; }
+    #room-tabs { flex: 0 0 auto; display: flex; gap: 6px; overflow-x: auto;
+      padding: 8px 12px; background: rgba(247,248,250,0.96);
+      border-bottom: 1px solid var(--line); scrollbar-width: none; }
+    #room-tabs[hidden] { display: none; }
+    #room-tabs::-webkit-scrollbar { display: none; }
+    .room-tab { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px;
+      padding: 7px 13px; border-radius: 999px; background: #e8edf2;
+      font-size: 13px; font-weight: 700; white-space: nowrap; }
+    .room-tab.active { background: #3b1e1e; color: #fff; }
+    .room-tab .tab-unread { min-width: 18px; padding: 1px 5px; border-radius: 999px;
+      background: #e03131; color: #fff; font-size: 11px; font-weight: 800;
+      text-align: center; line-height: 1.35; }
+    .room-tab .tab-lounge { font-size: 11px; opacity: 0.75; font-weight: 650; }
+    #scroll-bottom { position: fixed; right: max(16px, calc(50vw - 364px));
+      bottom: calc(84px + env(safe-area-inset-bottom)); z-index: 6;
+      padding: 9px 14px; border-radius: 999px; background: #3b1e1e; color: #fff;
+      font-size: 13px; font-weight: 750; box-shadow: 0 6px 18px rgba(31,41,51,0.28); }
+    #scroll-bottom[hidden] { display: none; }
 
     #pinned-bar {
       flex: 0 0 auto;
@@ -362,6 +380,7 @@ const CHAT_PAGE = `<!doctype html>
       flex: 0 0 auto; display: flex; align-items: flex-end; gap: 8px;
       padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
       background: rgba(247, 248, 250, 0.98); border-top: 1px solid var(--line);
+      box-shadow: 0 -6px 18px rgba(31,41,51,0.08);
     }
     #emoji-toggle { flex: 0 0 auto; min-height: 44px; padding: 8px 11px; font-size: 21px; background: #e8edf2; border-radius: 14px; }
     #emoji-toggle.active { background: #3b1e1e; }
@@ -543,6 +562,7 @@ const CHAT_PAGE = `<!doctype html>
       <button id="admin-toggle" class="ghost header-btn" type="button" hidden>참여자 관리</button>
       <button id="change-token" class="ghost header-btn" type="button">토큰 변경</button>
     </header>
+    <nav id="room-tabs" aria-label="방 전환" hidden></nav>
     <div id="js-error-banner" hidden role="alert">
       <span class="js-error-text" id="js-error-text"></span>
       <button id="js-error-dismiss" type="button">닫기</button>
@@ -648,6 +668,7 @@ const CHAT_PAGE = `<!doctype html>
     </section>
     <section id="mention-popup" hidden aria-label="멘션할 참여자 선택"></section>
     <section id="attach-tray" hidden aria-label="첨부할 파일"></section>
+    <button id="scroll-bottom" type="button" hidden>↓ 맨 아래로</button>
     <form id="composer" class="composer">
       <button id="attach-toggle" type="button" aria-label="파일 첨부" title="이미지·파일 첨부 (드래그나 붙여넣기도 돼요)">📎</button>
       <input id="file-input" type="file" multiple hidden
@@ -814,6 +835,7 @@ const CHAT_PAGE = `<!doctype html>
       var lastRenderSignature = null; // skip poll rebuilds when unchanged
       var adminToggleEl = el("admin-toggle"), adminPanelEl = el("admin-panel");
       var roomSelectEl = el("room-select"), roomNewToggleEl = el("room-new-toggle");
+      var roomTabsEl = el("room-tabs"), scrollBottomEl = el("scroll-bottom");
       var roomPanelEl = el("room-panel"), roomFormEl = el("room-form");
       var roomNameEl = el("room-name"), roomIdEl = el("room-id");
       var roomLoungeEl = el("room-lounge");
@@ -974,7 +996,13 @@ const CHAT_PAGE = `<!doctype html>
       var suppressScrollTracking = false;
       messagesEl.addEventListener("scroll", function () {
         if (!suppressScrollTracking) stickToBottom = isNearBottom();
+        scrollBottomEl.hidden = isNearBottom();
       }, { passive: true });
+      scrollBottomEl.addEventListener("click", function () {
+        stickToBottom = true;
+        messagesEl.scrollTo({ top: messagesEl.scrollHeight, behavior: "smooth" });
+        scrollBottomEl.hidden = true;
+      });
 
       function scrollToMessage(id) {
         var row = messagesEl.querySelector('[data-message-id="' + id + '"]');
@@ -1863,7 +1891,7 @@ const CHAT_PAGE = `<!doctype html>
 
       function startPolling() {
         stopPolling();
-        pollTimer = window.setInterval(function () { refresh(false); }, POLL_MS);
+        pollTimer = window.setInterval(function () { refresh(false); loadRooms(); }, POLL_MS);
       }
       function stopPolling() {
         if (pollTimer !== null) window.clearInterval(pollTimer);
@@ -2804,7 +2832,29 @@ const CHAT_PAGE = `<!doctype html>
           roomSelectEl.appendChild(option);
         });
         roomSelectEl.value = ROOM_ID;
-        roomSelectEl.hidden = myRooms.length < 2;
+        roomSelectEl.hidden = true;
+        roomTabsEl.textContent = "";
+        myRooms.forEach(function (room) {
+          var tab = document.createElement("button");
+          tab.type = "button";
+          tab.className = "room-tab" + (room.id === ROOM_ID ? " active" : "");
+          tab.appendChild(document.createTextNode(room.name));
+          if (room.lounge) {
+            var lg = document.createElement("span");
+            lg.className = "tab-lounge";
+            lg.textContent = "공개방";
+            tab.appendChild(lg);
+          }
+          if (room.id !== ROOM_ID && room.unreadCount > 0) {
+            var badgeEl = document.createElement("span");
+            badgeEl.className = "tab-unread";
+            badgeEl.textContent = room.unreadCount > 99 ? "99+" : String(room.unreadCount);
+            tab.appendChild(badgeEl);
+          }
+          tab.addEventListener("click", function () { switchRoom(room.id); });
+          roomTabsEl.appendChild(tab);
+        });
+        roomTabsEl.hidden = myRooms.length < 2;
         var current = myRooms.filter(function (r) { return r.id === ROOM_ID; })[0];
         if (current) roomSubtitleEl.textContent = current.name;
       }

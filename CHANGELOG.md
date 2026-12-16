@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.3.0 — room tabs with unread badges
+
+- Room switching is now a tab bar under the header (scrollable on mobile) instead of a dropdown; lounge rooms carry a public-room tag.
+- Room list API returns per-room `unreadCount`, shown as a red badge on tabs you are not in; badges refresh with the normal poll.
+- A floating "back to bottom" button appears when scrolled up in history.
+- Composer gets a soft top shadow so it reads as fixed above the message list.
 ## v1.2.1 — room member removal in web UI
 
 - Room panel now has a per-member "remove from this room" button (membership only; other rooms and the token stay intact).
