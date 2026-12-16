@@ -890,6 +890,7 @@ const CHAT_PAGE = `<!doctype html>
       });
 
       async function api(path, options) {
+        var usedToken = token;
         var requestOptions = options || {};
         var headers = Object.assign({}, requestOptions.headers || {}, {
           "authorization": "Bearer " + token,
@@ -918,7 +919,10 @@ const CHAT_PAGE = `<!doctype html>
         var data = await response.json().catch(function () { return {}; });
         if (response.status === 401) {
           var authError = new Error("unauthorized");
-          authError.status = 401;
+          // A request sent with the pre-rotation token can 401 after
+          // this browser already swapped to the new token. That stale
+          // failure must not wipe the fresh login.
+          authError.status = usedToken !== token ? 0 : 401;
           throw authError;
         }
         if (!response.ok) {
@@ -2483,6 +2487,15 @@ const CHAT_PAGE = `<!doctype html>
       }
 
       async function rotateParticipantToken(participant, button) {
+        var isMe = me && participant.id === me.id;
+        var confirmed = window.confirm(
+          participant.displayName + "님(" + participant.id + ")의 토큰을 새로 발급할까요?\\n" +
+          "기존 토큰은 즉시 사용할 수 없게 되고, 새 토큰은 한 번만 표시돼요." +
+          (isMe
+            ? "\\n이 브라우저는 새 토큰으로 자동 전환되지만, 다른 기기에서는 새 토큰을 다시 입력해야 해요."
+            : "\\n새 토큰을 상대에게 안전한 방법으로 전달해 주세요.")
+        );
+        if (!confirmed) return;
         var daysText = window.prompt(
           participant.displayName + "님의 새 토큰 만료 기간(일)을 입력해 주세요. 비우면 무기한이에요.\\n기존 토큰은 바로 사용할 수 없게 돼요.",
           ""

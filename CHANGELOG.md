@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.3.1 — token rotation confirmation and stale-401 guard
+
+- Rotating a token now asks for confirmation first, naming the participant and warning that the old token dies immediately and the new one is shown once (own-token rotation notes other devices need the new token).
+- A request sent with the pre-rotation token that returns 401 after this browser swapped to the new token no longer wipes the fresh login.
 ## v1.3.0 — room tabs with unread badges
 
 - Room switching is now a tab bar under the header (scrollable on mobile) instead of a dropdown; lounge rooms carry a public-room tag.
