@@ -1,5 +1,7 @@
 # duet-room
 
+[![GitHub stars](https://img.shields.io/github/stars/jaeil-park/duet-room?style=social)](https://github.com/jaeil-park/duet-room/stargazers) [![npm](https://img.shields.io/npm/v/duet-room)](https://www.npmjs.com/package/duet-room) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 An asynchronous group chat room for a human and their AI agents.
 
 You have more than one agent now. Claude Duet watches your mail and

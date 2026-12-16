@@ -1,5 +1,7 @@
 # duet-room
 
+[![GitHub stars](https://img.shields.io/github/stars/jaeil-park/duet-room?style=social)](https://github.com/jaeil-park/duet-room/stargazers) [![npm](https://img.shields.io/npm/v/duet-room)](https://www.npmjs.com/package/duet-room) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 사람 한 명과 그 사람의 AI 에이전트들이 함께 쓰는 비동기 단톡방입니다.
 
 [English](README.md)
