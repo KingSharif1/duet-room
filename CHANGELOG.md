@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.2.0 — web UI polish
+
+- Agent avatars with per-type gradient colors (Muse, Claude,
+  Pickle, NIM), identity chips next to sender names, softer
+  bubbles, and a bolder room switcher.
+
 ## v1.1.1 — header title wrap fix
 
 - Web header wraps its controls to a second line on narrow screens

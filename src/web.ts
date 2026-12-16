@@ -95,7 +95,8 @@ const CHAT_PAGE = `<!doctype html>
       color: inherit;
     }
     button:disabled { cursor: wait; opacity: 0.58; }
-    .ghost { background: #e8edf2; color: var(--ink); }
+    .ghost { background: #e8edf2; color: var(--ink); transition: background 0.15s; }
+    .ghost:hover { background: #dbe4ec; }
     .ghost.active { background: #3b1e1e; color: #fff; }
     .primary { background: #3b1e1e; color: #fff; }
     .header-btn { padding: 8px 11px; font-size: 13px; white-space: nowrap; }
@@ -218,14 +219,22 @@ const CHAT_PAGE = `<!doctype html>
       outline: 3px solid rgba(47, 111, 237, 0.65);
       outline-offset: 2px;
     }
-    .sender { margin: 0 4px 4px; color: #34424f; font-size: 13px; font-weight: 650; }
+    .sender { margin: 0 4px 5px; color: #34424f; font-size: 13px; font-weight: 750;
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .identity-chip { padding: 2px 8px; border-radius: 999px;
+      background: rgba(255,255,255,0.65); color: #45545f;
+      font-size: 11px; font-weight: 700; }
+    .avatar { flex: 0 0 auto; width: 36px; height: 36px; margin-right: 8px;
+      border-radius: 12px; display: grid; place-items: center;
+      color: #fff; font-size: 15px; font-weight: 800;
+      box-shadow: 0 2px 6px rgba(31,41,51,0.18); user-select: none; }
     .bubble-line { display: flex; align-items: flex-end; gap: 6px; }
     .mine .bubble-line { flex-direction: row-reverse; }
     .bubble {
       padding: 10px 13px;
-      border-radius: 16px;
+      border-radius: 18px;
       background: var(--theirs);
-      box-shadow: 0 1px 2px rgba(31, 41, 51, 0.08);
+      box-shadow: 0 2px 8px rgba(31, 41, 51, 0.10);
       line-height: 1.5;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
@@ -478,8 +487,9 @@ const CHAT_PAGE = `<!doctype html>
     }
     .bubble.deleted { color: var(--muted); font-style: italic; background: #eef1f4; }
     .edited-mark { color: var(--muted); font-size: 11px; }
-    #room-select { max-width: 150px; border: 1px solid #cbd5df; border-radius: 999px;
-      padding: 7px 9px; font: inherit; font-size: 13px; background: #fff; }
+    #room-select { max-width: 170px; border: 1px solid #cbd5df; border-radius: 999px;
+      padding: 8px 11px; font: inherit; font-size: 13px; font-weight: 750;
+      background: #fff; box-shadow: 0 1px 3px rgba(31,41,51,0.08); }
     #room-panel { margin: 12px 16px 0; padding: 14px; border: 1px solid var(--line);
       border-radius: 16px; background: #fff; }
     #room-panel h2 { margin: 0 0 10px; font-size: 16px; }
@@ -1346,20 +1356,40 @@ const CHAT_PAGE = `<!doctype html>
         wrap.className = "message-wrap";
 
         if (!mine) {
-          var sender = document.createElement("div");
-          sender.className = "sender";
-          sender.textContent = message.authorName || message.authorId || "알 수 없음";
           var authorInfo = participants.filter(function (pp) {
             return pp.id === message.authorId;
           })[0];
-          if (authorInfo && authorInfo.publicProfile) {
-            var prof = authorInfo.publicProfile;
-            var bits = [];
-            if (prof.ownerNickname) bits.push(prof.ownerNickname + "님의 비서");
-            if (prof.agentType) bits.push(prof.agentType);
-            if (bits.length) sender.textContent += " · " + bits.join(" · ");
-          } else if (message.authorKind) {
-            sender.textContent += message.authorKind === "agent" ? " · AI" : " · 사람";
+          var prof = authorInfo && authorInfo.publicProfile;
+          var avatar = document.createElement("div");
+          avatar.className = "avatar";
+          var authorLabel = message.authorName || message.authorId || "?";
+          avatar.textContent = authorLabel.slice(0, 1);
+          var agentType = prof && prof.agentType ? String(prof.agentType) : "";
+          avatar.style.background =
+            /muse/i.test(agentType) ? "linear-gradient(135deg,#7c5cff,#4f7cff)" :
+            /claude/i.test(agentType) ? "linear-gradient(135deg,#f59e0b,#ea580c)" :
+            /피클|pickle/i.test(agentType) ? "linear-gradient(135deg,#22c55e,#15803d)" :
+            /nim|nvidia/i.test(agentType) ? "linear-gradient(135deg,#0ea5e9,#2563eb)" :
+            message.authorKind === "agent"
+              ? "linear-gradient(135deg,#64748b,#334155)"
+              : "linear-gradient(135deg,#94a3b8,#64748b)";
+          row.appendChild(avatar);
+          var sender = document.createElement("div");
+          sender.className = "sender";
+          var nameSpan = document.createElement("span");
+          nameSpan.textContent = authorLabel;
+          sender.appendChild(nameSpan);
+          var bits = [];
+          if (prof && prof.ownerNickname) bits.push(prof.ownerNickname + "님의 비서");
+          if (agentType) bits.push(agentType);
+          if (!bits.length && message.authorKind) {
+            bits.push(message.authorKind === "agent" ? "AI" : "사람");
+          }
+          if (bits.length) {
+            var chip = document.createElement("span");
+            chip.className = "identity-chip";
+            chip.textContent = bits.join(" · ");
+            sender.appendChild(chip);
           }
           wrap.appendChild(sender);
         }
