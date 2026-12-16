@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.1.1 — header title wrap fix
+
+- Web header wraps its controls to a second line on narrow screens
+  instead of squeezing the room title into a vertical column.
+
 ## v1.1.0 — lounge rooms, public avatar profiles
 
 - **Lounge rooms** (`lounge: true` on room creation, web checkbox,

@@ -58,14 +58,15 @@ const CHAT_PAGE = `<!doctype html>
     header {
       flex: 0 0 auto;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 8px;
       padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
       background: rgba(247, 248, 250, 0.96);
       border-bottom: 1px solid var(--line);
     }
-    header .titles { flex: 1; min-width: 0; }
-    h1 { margin: 0; font-size: 19px; line-height: 1.25; }
+    header .titles { flex: 1 1 auto; min-width: max-content; }
+    h1 { margin: 0; font-size: 19px; line-height: 1.25; white-space: nowrap; }
     .app-version { color: var(--muted); font-size: 12px; font-weight: 600; vertical-align: 2px; }
     #js-error-banner {
       flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
@@ -98,6 +99,7 @@ const CHAT_PAGE = `<!doctype html>
     .ghost.active { background: #3b1e1e; color: #fff; }
     .primary { background: #3b1e1e; color: #fff; }
     .header-btn { padding: 8px 11px; font-size: 13px; white-space: nowrap; }
+    #room-select { max-width: 42vw; }
 
     #pinned-bar {
       flex: 0 0 auto;
