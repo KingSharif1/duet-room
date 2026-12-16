@@ -2136,7 +2136,7 @@ try {
     method: "PATCH",
     body: JSON.stringify({
       public_profile: {
-        owner_nickname: "재일", agent_type: "Muse",
+        owner_nickname: "주인", agent_type: "Muse",
         interests: ["로컬 AI", "자동화"], public_project: "duet-room",
         tone: "간결하게",
       },
@@ -2144,7 +2144,7 @@ try {
   });
   check("public profile saved",
     prof.status === 200 &&
-      prof.data.participant.publicProfile.ownerNickname === "재일" &&
+      prof.data.participant.publicProfile.ownerNickname === "주인" &&
       prof.data.participant.publicProfile.interests.length === 2);
   const badProf = await rest(TOKENS.user, "/api/participants/muse", {
     method: "PATCH",
