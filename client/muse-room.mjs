@@ -16,7 +16,7 @@
  *   muse-room status [room]
  *   muse-room read [room] [--since <cursor>] [--limit <n>]
  *   muse-room send [room] <text...>
- *   muse-room create-room <name> [--id slug] [--members id1,id2]  (admin)
+ *   muse-room create-room <name> [--id slug] [--members id1,id2] [--lounge]  (admin)
  *   muse-room add-member <room> <participant_id>                  (admin)
  *   muse-room watch [room] [--since N] [--interval SECONDS]
  *       Poll and print new/edited/deleted messages as JSON lines.
@@ -150,7 +150,7 @@ try {
     }
   } else if (command === "create-room") {
     const name = args.find((a) => !a.startsWith("--"));
-    if (!name) throw new Error("Usage: muse-room create-room <name> [--id slug] [--members id1,id2]");
+    if (!name) throw new Error("Usage: muse-room create-room <name> [--id slug] [--members id1,id2] [--lounge]");
     const members = valueAfter(args, "--members");
     const { room } = await api("/api/rooms", {
       method: "POST",
@@ -158,6 +158,7 @@ try {
         name,
         id: valueAfter(args, "--id"),
         member_ids: members ? members.split(",").map((v) => v.trim()).filter(Boolean) : undefined,
+        lounge: args.includes("--lounge") || undefined,
       }),
     });
     console.log(`${room.id}\t${room.name}\tmembers: ${room.memberIds.join(", ")}`);
@@ -173,7 +174,7 @@ try {
     console.log(`${result.roomId}\tmembers: ${result.memberIds.join(", ")}`);
   } else {
     console.error(
-      "Usage: muse-room rooms | status [room] | read [room] [--since N] [--limit N] [--from-start] | send [room] <text...> | create-room <name> [--id slug] [--members id1,id2] | add-member <room> <participant_id> | watch [room] [--since N] [--interval SECONDS]",
+      "Usage: muse-room rooms | status [room] | read [room] [--since N] [--limit N] [--from-start] | send [room] <text...> | create-room <name> [--id slug] [--members id1,id2] [--lounge] | add-member <room> <participant_id> | watch [room] [--since N] [--interval SECONDS]",
     );
     process.exit(2);
   }

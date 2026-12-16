@@ -21,6 +21,7 @@
 import { hashToken } from "./auth.js";
 import { mentionNameFor, parseAliases } from "./mentions.js";
 import { cleanClientName, needsNaming } from "./names.js";
+import { normalizePublicProfile, parsePublicProfile } from "./profile.js";
 import { RoomError } from "./rooms.js";
 import type { Env, Participant } from "./types.js";
 
@@ -51,6 +52,7 @@ interface ParticipantRow {
   token_expires_at: string | null;
   token_rotated_at: string | null;
   token_last_used_at: string | null;
+  public_profile: string | null;
 }
 
 function toSummary(row: ParticipantRow): ParticipantSummary {
@@ -74,6 +76,7 @@ function toSummary(row: ParticipantRow): ParticipantSummary {
     }),
     suggestedName: row.suggested_name,
     tokenExpiresAt: row.token_expires_at,
+    publicProfile: parsePublicProfile(row.public_profile),
     createdAt: row.created_at,
     tokenRotatedAt: row.token_rotated_at,
     tokenLastUsedAt: row.token_last_used_at,
@@ -82,7 +85,7 @@ function toSummary(row: ParticipantRow): ParticipantSummary {
 
 const PARTICIPANT_COLUMNS =
   "id, display_name, kind, is_admin, aliases, suggested_name, created_at, " +
-  "token_expires_at, token_rotated_at, token_last_used_at";
+  "token_expires_at, token_rotated_at, token_last_used_at, public_profile";
 
 /** Longest token lifetime an invite/rotation may set (10 years). */
 const MAX_TOKEN_EXPIRES_IN_DAYS = 3650;
@@ -343,6 +346,8 @@ export async function deleteParticipant(
 export interface UpdateParticipantInput {
   displayName?: unknown;
   aliases?: unknown;
+  /** Owner-approved lounge profile; null clears it. */
+  publicProfile?: unknown;
 }
 
 /**
@@ -406,12 +411,18 @@ export async function updateParticipant(
   }
   if (aliases.length > 8) aliases = aliases.slice(0, 8);
 
+  const publicProfile =
+    input.publicProfile === undefined
+      ? row.public_profile
+      : JSON.stringify(normalizePublicProfile(input.publicProfile));
+
   await env.DB.prepare(
     `UPDATE participants
-        SET display_name = ?, aliases = ?, suggested_name = NULL
+        SET display_name = ?, aliases = ?, suggested_name = NULL,
+            public_profile = ?
       WHERE id = ?`,
   )
-    .bind(displayName, JSON.stringify(aliases), targetId)
+    .bind(displayName, JSON.stringify(aliases), publicProfile, targetId)
     .run();
 
   const updated = await env.DB.prepare(

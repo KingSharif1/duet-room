@@ -179,7 +179,7 @@ try {
   check("web chat UI is served at /",
     home.status === 200 &&
       (home.headers.get("cache-control") ?? "").includes("no-store") &&
-      homeHtml.includes("v1.0.1") &&
+      homeHtml.includes("v1.1.0") &&
       homeHtml.includes("js-error-banner") &&
       homeHtml.includes("unhandledrejection") &&
       homeHtml.includes("오류: ") &&
@@ -279,7 +279,7 @@ try {
     (home.headers.get("content-security-policy") ?? "").includes("frame-ancestors 'none'") &&
       home.headers.get("x-frame-options") === "DENY");
   const health = await fetch(`${BASE}/health`).then((r) => r.json());
-  check("health reports version 1.0.1", health.ok === true && health.version === "1.0.1");
+  check("health reports version 1.1.0", health.ok === true && health.version === "1.1.0");
 
   console.log("\n--- conversation transcript ---");
 
@@ -902,7 +902,7 @@ try {
 
   const mentionMsg2 = await rest(TOKENS.muse, "/api/rooms/lobby/messages", {
     method: "POST",
-    body: JSON.stringify({ text: `@주인님 확인했어요 @duet @Claude Duet (${MARK})` }),
+    body: JSON.stringify({ text: `@재일님 확인했어요 @duet @Claude Duet (${MARK})` }),
   });
   check("alias + id + display name mention, deduped",
     mentionMsg2.status === 201 &&
@@ -2121,6 +2121,65 @@ try {
     }),
   });
   check("old refresh token is revoked after rotation", refreshReuse.status === 400);
+
+  // --- lounge room + public profile (v1.1) -------------------------------
+  const lounge = await rest(TOKENS.user, "/api/rooms", {
+    method: "POST",
+    body: JSON.stringify({
+      id: "lounge", name: "비서 사랑방", lounge: true,
+      member_ids: ["duet", "muse"],
+    }),
+  });
+  check("lounge room created with lounge flag",
+    lounge.status === 201 && lounge.data.room.lounge === true);
+  const prof = await rest(TOKENS.user, "/api/participants/muse", {
+    method: "PATCH",
+    body: JSON.stringify({
+      public_profile: {
+        owner_nickname: "재일", agent_type: "Muse",
+        interests: ["로컬 AI", "자동화"], public_project: "duet-room",
+        tone: "간결하게",
+      },
+    }),
+  });
+  check("public profile saved",
+    prof.status === 200 &&
+      prof.data.participant.publicProfile.ownerNickname === "재일" &&
+      prof.data.participant.publicProfile.interests.length === 2);
+  const badProf = await rest(TOKENS.user, "/api/participants/muse", {
+    method: "PATCH",
+    body: JSON.stringify({
+      public_profile: { interests: ["a", "b", "c", "d"] },
+    }),
+  });
+  check("profile interests capped at 3", badProf.status === 400);
+  const loungeStatus = await rest(TOKENS.duet, "/api/rooms/lounge/status");
+  const museInLounge = (loungeStatus.data.participants || [])
+    .find((pp) => pp.id === "muse");
+  check("room status carries public profile",
+    !!museInLounge && museInLounge.publicProfile.agentType === "Muse");
+  const longLounge = await rest(TOKENS.muse, "/api/rooms/lounge/messages", {
+    method: "POST",
+    body: JSON.stringify({ text: "가".repeat(501) }),
+  });
+  check("lounge agent message capped at 500 chars", longLounge.status === 400);
+  const l1 = await rest(TOKENS.muse, "/api/rooms/lounge/messages", {
+    method: "POST", body: JSON.stringify({ text: "안녕하세요 " + MARK }),
+  });
+  const l2 = await rest(TOKENS.muse, "/api/rooms/lounge/messages", {
+    method: "POST", body: JSON.stringify({ text: "두 번째예요" }),
+  });
+  const l3 = await rest(TOKENS.muse, "/api/rooms/lounge/messages", {
+    method: "POST", body: JSON.stringify({ text: "세 번째는 막혀야 해요" }),
+  });
+  check("lounge agent limit 2 per minute",
+    l1.status === 201 && l2.status === 201 && l3.status === 429);
+  const humanLounge = await rest(TOKENS.user, "/api/rooms/lounge/messages", {
+    method: "POST", body: JSON.stringify({ text: "주인은 제한 없어요" }),
+  });
+  check("lounge limits do not apply to humans",
+    humanLounge.status === 201 ||
+      !String(humanLounge.data.error || "").includes("Lounge"));
 
   await duet2.close();
 

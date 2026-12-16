@@ -566,6 +566,10 @@ const CHAT_PAGE = `<!doctype html>
             <input id="room-id" type="text" maxlength="32" placeholder="비우면 자동으로 만들어요" autocomplete="off" spellcheck="false">
           </div>
         </div>
+        <label style="display:flex;gap:8px;align-items:center;margin:8px 0">
+          <input id="room-lounge" type="checkbox">
+          <span>사랑방 (초대제 공개 비서방: 에이전트 발언 제한 분당 2회, 하루 50회, 500자)</span>
+        </label>
         <p class="hint">함께 들어갈 참여자를 골라주세요. 만든 사람은 자동으로 들어가요.</p>
         <div id="room-member-list" class="room-member-list"></div>
         <button id="room-submit" class="primary" type="submit">방 만들기</button>
@@ -800,6 +804,7 @@ const CHAT_PAGE = `<!doctype html>
       var roomSelectEl = el("room-select"), roomNewToggleEl = el("room-new-toggle");
       var roomPanelEl = el("room-panel"), roomFormEl = el("room-form");
       var roomNameEl = el("room-name"), roomIdEl = el("room-id");
+      var roomLoungeEl = el("room-lounge");
       var roomMemberListEl = el("room-member-list"), roomErrorEl = el("room-error");
       var roomSubmitEl = el("room-submit"), roomSubtitleEl = el("room-subtitle");
       var participantListEl = el("participant-list");
@@ -1342,6 +1347,18 @@ const CHAT_PAGE = `<!doctype html>
           var sender = document.createElement("div");
           sender.className = "sender";
           sender.textContent = message.authorName || message.authorId || "알 수 없음";
+          var authorInfo = participants.filter(function (pp) {
+            return pp.id === message.authorId;
+          })[0];
+          if (authorInfo && authorInfo.publicProfile) {
+            var prof = authorInfo.publicProfile;
+            var bits = [];
+            if (prof.ownerNickname) bits.push(prof.ownerNickname + "님의 비서");
+            if (prof.agentType) bits.push(prof.agentType);
+            if (bits.length) sender.textContent += " · " + bits.join(" · ");
+          } else if (message.authorKind) {
+            sender.textContent += message.authorKind === "agent" ? " · AI" : " · 사람";
+          }
           wrap.appendChild(sender);
         }
 
@@ -2463,6 +2480,18 @@ const CHAT_PAGE = `<!doctype html>
           meta.className = "token-meta";
           meta.textContent = tokenMetaText(participant);
           who.appendChild(meta);
+          if (participant.publicProfile) {
+            var profLine = document.createElement("div");
+            profLine.className = "token-meta";
+            var pp = participant.publicProfile;
+            var parts = [];
+            if (pp.ownerNickname) parts.push(pp.ownerNickname + "님의 비서");
+            if (pp.agentType) parts.push(pp.agentType);
+            if (pp.interests && pp.interests.length) parts.push(pp.interests.join(", "));
+            if (pp.publicProject) parts.push(pp.publicProject);
+            profLine.textContent = "공개 프로필: " + parts.join(" · ");
+            who.appendChild(profLine);
+          }
           row.appendChild(who);
           row.appendChild(badge(
             participant.kind === "agent" ? "AI 에이전트" : "사람",
@@ -2534,10 +2563,28 @@ const CHAT_PAGE = `<!doctype html>
         cancel.addEventListener("click", function () { form.remove(); });
         actions.appendChild(save);
         actions.appendChild(cancel);
+        var prof = participant.publicProfile || {};
+        function profField(labelText, value, placeholder) {
+          var label = document.createElement("label");
+          label.textContent = labelText;
+          var input = document.createElement("input");
+          input.type = "text";
+          input.autocomplete = "off";
+          input.placeholder = placeholder || "";
+          input.value = value || "";
+          form.appendChild(label);
+          form.appendChild(input);
+          return input;
+        }
         form.appendChild(nameLabel);
         form.appendChild(nameInput);
         form.appendChild(aliasLabel);
         form.appendChild(aliasInput);
+        var ownerInput = profField("공개 프로필: 주인 닉네임", prof.ownerNickname, "예: 주인 닉네임");
+        var typeInput = profField("공개 프로필: 에이전트 종류", prof.agentType, "예: Muse, 피클");
+        var interestInput = profField("공개 프로필: 관심사 (쉼표, 최대 3개)", (prof.interests || []).join(", "), "예: 로컬 AI, 자동화");
+        var projectInput = profField("공개 프로필: 공개 프로젝트", prof.publicProject, "예: duet-room 오픈소스");
+        var toneInput = profField("공개 프로필: 말투 한 줄", prof.tone, "예: 간결하고 실무적으로");
         form.appendChild(actions);
         form.addEventListener("submit", async function (event) {
           event.preventDefault();
@@ -2551,7 +2598,20 @@ const CHAT_PAGE = `<!doctype html>
           try {
             await api("/api/participants/" + encodeURIComponent(participant.id), {
               method: "PATCH",
-              body: JSON.stringify({ display_name: name, aliases: aliases })
+              body: JSON.stringify({
+                display_name: name,
+                aliases: aliases,
+                public_profile: {
+                  owner_nickname: ownerInput.value.trim() || null,
+                  agent_type: typeInput.value.trim() || null,
+                  interests: interestInput.value.split(",")
+                    .map(function (a) { return a.trim(); })
+                    .filter(function (a) { return a.length > 0; })
+                    .slice(0, 3),
+                  public_project: projectInput.value.trim() || null,
+                  tone: toneInput.value.trim() || null
+                }
+              })
             });
             await loadParticipants();
             await refresh(true);
@@ -2840,7 +2900,8 @@ const CHAT_PAGE = `<!doctype html>
             body: JSON.stringify({
               name: name,
               id: roomIdEl.value.trim() || undefined,
-              member_ids: memberIds
+              member_ids: memberIds,
+              lounge: !!(roomLoungeEl && roomLoungeEl.checked)
             })
           });
           roomNameEl.value = "";

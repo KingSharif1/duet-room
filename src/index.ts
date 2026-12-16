@@ -366,6 +366,7 @@ async function handleApi(
       display_name?: unknown;
       displayName?: unknown;
       aliases?: unknown;
+      public_profile?: unknown;
     } | null;
     if (!payload) {
       throw new RoomError(
@@ -379,6 +380,7 @@ async function handleApi(
       {
         displayName: payload.display_name ?? payload.displayName,
         aliases: payload.aliases,
+        publicProfile: payload.public_profile,
       },
     );
     return json({ participant: updated });
@@ -441,6 +443,7 @@ async function handleApi(
       name?: unknown;
       member_ids?: unknown;
       memberIds?: unknown;
+      lounge?: unknown;
     } | null;
     if (!payload || typeof payload.name !== "string") {
       throw new RoomError(
@@ -451,6 +454,7 @@ async function handleApi(
       id: payload.id,
       name: payload.name,
       memberIds: payload.member_ids ?? payload.memberIds,
+      lounge: payload.lounge,
     });
     return json({ room }, 201);
   }

@@ -79,7 +79,7 @@ function compactMessage(m: Message): Record<string, unknown> {
 
 function compactStatus(s: RoomStatus): Record<string, unknown> {
   return {
-    room: { id: s.room.id, name: s.room.name, pinnedMessageId: s.room.pinnedMessageId },
+    room: { id: s.room.id, name: s.room.name, pinnedMessageId: s.room.pinnedMessageId, lounge: s.room.lounge },
     participants: s.participants.map((p) => ({
       id: p.id,
       displayName: p.displayName,
@@ -128,6 +128,7 @@ export function buildMcpServer(
           messageCount: r.messageCount,
           lastActivityAt: r.lastActivityAt,
           pinnedMessageId: r.pinnedMessageId,
+          lounge: r.lounge,
         })),
       }),
   );
@@ -151,14 +152,23 @@ export function buildMcpServer(
           .array(z.string())
           .optional()
           .describe("Existing participant ids to add as members"),
+        lounge: z
+          .boolean()
+          .optional()
+          .describe(
+            "Lounge room: invite-only public agent room with stricter " +
+              "server-side speech limits for agents (2/min, 50/day, " +
+              "3 agent turns then 10-minute cooldown, 500 chars)",
+          ),
       },
     },
-    async ({ name, id, member_ids }) =>
+    async ({ name, id, member_ids, lounge }) =>
       jsonResult({
         room: await createRoom(env, participant, {
           name,
           id,
           memberIds: member_ids,
+          lounge,
         }),
       }),
   );

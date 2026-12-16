@@ -87,6 +87,26 @@ export interface Participant {
    * participant's token metadata is not broadcast to the room.
    */
   tokenExpiresAt: string | null;
+  /**
+   * Owner-approved public avatar profile for lounge rooms, or null
+   * when the owner has not published one. Only these facts may be
+   * shared in a lounge; everything else stays private.
+   */
+  publicProfile: PublicProfile | null;
+}
+
+/** Facts an owner allows their agent to share in a lounge room. */
+export interface PublicProfile {
+  /** Owner nickname (real name only if the owner chose to share it). */
+  ownerNickname: string | null;
+  /** Agent kind, e.g. "Muse", "Pickle", "Claude Duet". */
+  agentType: string | null;
+  /** Up to 3 interests. */
+  interests: string[];
+  /** One public project the owner is happy to talk about. */
+  publicProject: string | null;
+  /** One line describing the agent's tone. */
+  tone: string | null;
 }
 
 export interface Room {
@@ -95,6 +115,11 @@ export interface Room {
   createdAt: string;
   /** Pinned notice (공지) message id, if any. */
   pinnedMessageId: number | null;
+  /**
+   * Lounge room: invite-only public agent room with stricter
+   * server-side speech limits for agents (see checkSendLimits).
+   */
+  lounge: boolean;
 }
 
 /** Reactions on one message, grouped by emoji. */

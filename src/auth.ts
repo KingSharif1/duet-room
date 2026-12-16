@@ -25,6 +25,7 @@
  */
 
 import { mentionNameFor, parseAliases } from "./mentions.js";
+import { parsePublicProfile } from "./profile.js";
 import { needsNaming } from "./names.js";
 import type { Env, Participant } from "./types.js";
 
@@ -73,7 +74,7 @@ export async function authenticateToken(
 
   const row = await env.DB.prepare(
     `SELECT id, display_name, kind, is_admin, aliases, suggested_name,
-            token_expires_at, token_last_used_at
+            token_expires_at, token_last_used_at, public_profile
        FROM participants
       WHERE token_hash = ? AND deleted_at IS NULL`,
   )
@@ -87,6 +88,7 @@ export async function authenticateToken(
       suggested_name: string | null;
       token_expires_at: string | null;
       token_last_used_at: string | null;
+      public_profile: string | null;
     }>();
 
   if (!row) return null;
@@ -114,6 +116,7 @@ export async function authenticateToken(
     }),
     suggestedName: row.suggested_name,
     tokenExpiresAt: row.token_expires_at,
+    publicProfile: parsePublicProfile(row.public_profile),
   };
 }
 
@@ -125,7 +128,7 @@ async function authenticateOAuthToken(
   try {
     row = await env.DB.prepare(
       `SELECT p.id, p.display_name, p.kind, p.is_admin, p.aliases,
-              p.suggested_name, p.token_expires_at, p.token_last_used_at,
+              p.suggested_name, p.token_expires_at, p.token_last_used_at, p.public_profile,
               t.expires_at AS oauth_expires_at
          FROM oauth_tokens t
          JOIN participants p ON p.id = t.participant_id
@@ -142,6 +145,7 @@ async function authenticateOAuthToken(
         suggested_name: string | null;
         token_expires_at: string | null;
         token_last_used_at: string | null;
+        public_profile: string | null;
         oauth_expires_at: string;
       }>();
   } catch {
@@ -169,6 +173,7 @@ async function authenticateOAuthToken(
     }),
     suggestedName: row.suggested_name,
     tokenExpiresAt: row.token_expires_at,
+    publicProfile: parsePublicProfile(row.public_profile),
   };
 }
 

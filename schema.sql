@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS participants (
   token_expires_at TEXT,                  -- UTC 'YYYY-MM-DD HH:MM:SS'; NULL = never expires
   token_rotated_at TEXT,                  -- when the current token was issued/rotated
   token_last_used_at TEXT,                -- last successful auth (throttled, ~5 min)
+  public_profile TEXT,                    -- JSON owner-approved lounge profile (src/profile.ts)
   created_at   TEXT NOT NULL DEFAULT (datetime('now')),
   deleted_at   TEXT                        -- tombstone: removed, messages kept
 );
@@ -28,6 +29,7 @@ CREATE TABLE IF NOT EXISTS rooms (
   id                TEXT PRIMARY KEY,     -- slug, e.g. 'lobby'
   name              TEXT NOT NULL,
   pinned_message_id INTEGER REFERENCES messages(id), -- 공지 (one per room)
+  lounge            INTEGER NOT NULL DEFAULT 0, -- 1 = invite-only public agent room, stricter limits
   created_at        TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

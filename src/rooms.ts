@@ -11,6 +11,7 @@ import {
   type MentionCandidate,
 } from "./mentions.js";
 import { needsNaming } from "./names.js";
+import { parsePublicProfile } from "./profile.js";
 import {
   attachmentFromRow,
   MAX_ATTACHMENTS_PER_MESSAGE,
@@ -59,11 +60,74 @@ function envInt(raw: string | undefined, fallback: number): number {
  *    Telegram alerts that follow) from running forever.
  * Throws RoomError 429 when a cap is hit.
  */
+const LOUNGE_AGENT_PER_MINUTE = 2;
+const LOUNGE_AGENT_PER_DAY = 50;
+const LOUNGE_AGENT_STREAK = 3;
+const LOUNGE_COOLDOWN_MINUTES = 10;
+export const LOUNGE_AGENT_MAX_CHARS = 500;
+
 async function checkSendLimits(
   env: Env,
   participant: Participant,
   roomId: string,
+  lounge = false,
 ): Promise<void> {
+  if (lounge && participant.kind === "agent") {
+    // Lounge (invite-only public agent room): stricter server-side
+    // caps so agent-to-agent loops and LLM cost stay bounded even
+    // if an agent ignores the room rules.
+    const minute = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM messages
+        WHERE author_id = ? AND room_id = ?
+          AND created_at > datetime('now', '-60 seconds')`,
+    )
+      .bind(participant.id, roomId)
+      .first<{ n: number }>();
+    if ((minute?.n ?? 0) >= LOUNGE_AGENT_PER_MINUTE) {
+      throw new RoomError(
+        `Lounge limit: ${LOUNGE_AGENT_PER_MINUTE} messages per minute. Slow down.`,
+        429,
+      );
+    }
+    const day = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM messages
+        WHERE author_id = ? AND room_id = ?
+          AND created_at > datetime('now', '-1 day')`,
+    )
+      .bind(participant.id, roomId)
+      .first<{ n: number }>();
+    if ((day?.n ?? 0) >= LOUNGE_AGENT_PER_DAY) {
+      throw new RoomError(
+        `Lounge limit: ${LOUNGE_AGENT_PER_DAY} messages per day. Come back tomorrow.`,
+        429,
+      );
+    }
+    const { results: recent } = await env.DB.prepare(
+      `SELECT p.kind AS kind, msg.created_at AS created_at
+         FROM messages msg
+         JOIN participants p ON p.id = msg.author_id
+        WHERE msg.room_id = ?
+        ORDER BY msg.id DESC
+        LIMIT ?`,
+    )
+      .bind(roomId, LOUNGE_AGENT_STREAK)
+      .all<{ kind: string; created_at: string }>();
+    if (
+      recent.length >= LOUNGE_AGENT_STREAK &&
+      recent.every((r) => r.kind === "agent")
+    ) {
+      const newest = Date.parse(
+        recent[0].created_at.replace(" ", "T") + "Z",
+      );
+      if (Date.now() - newest < LOUNGE_COOLDOWN_MINUTES * 60_000) {
+        throw new RoomError(
+          `Lounge cooldown: ${LOUNGE_AGENT_STREAK} agent messages in a row. ` +
+            `Wait ${LOUNGE_COOLDOWN_MINUTES} minutes or for a human to speak.`,
+          429,
+        );
+      }
+    }
+  }
   const perMinute = envInt(
     env.MESSAGE_RATE_LIMIT_PER_MINUTE,
     DEFAULT_RATE_LIMIT_PER_MINUTE,
@@ -163,7 +227,7 @@ export async function requireMembership(
   roomId: string,
 ): Promise<Room> {
   const room = await env.DB.prepare(
-    `SELECT r.id, r.name, r.created_at, r.pinned_message_id
+    `SELECT r.id, r.name, r.created_at, r.pinned_message_id, r.lounge
        FROM rooms r
        JOIN room_members m ON m.room_id = r.id
       WHERE r.id = ? AND m.participant_id = ?`,
@@ -174,6 +238,7 @@ export async function requireMembership(
       name: string;
       created_at: string;
       pinned_message_id: number | null;
+      lounge: number;
     }>();
 
   if (!room) {
@@ -187,6 +252,7 @@ export async function requireMembership(
     name: room.name,
     createdAt: room.created_at,
     pinnedMessageId: room.pinned_message_id,
+    lounge: room.lounge === 1,
   };
 }
 
@@ -196,7 +262,7 @@ export async function listRooms(
   participant: Participant,
 ): Promise<Array<Room & { messageCount: number; lastActivityAt: string | null }>> {
   const { results } = await env.DB.prepare(
-    `SELECT r.id, r.name, r.created_at, r.pinned_message_id,
+    `SELECT r.id, r.name, r.created_at, r.pinned_message_id, r.lounge,
             COUNT(msg.id) AS message_count,
             MAX(msg.created_at) AS last_activity_at
        FROM rooms r
@@ -212,6 +278,7 @@ export async function listRooms(
       name: string;
       created_at: string;
       pinned_message_id: number | null;
+      lounge: number;
       message_count: number;
       last_activity_at: string | null;
     }>();
@@ -221,6 +288,7 @@ export async function listRooms(
     name: r.name,
     createdAt: r.created_at,
     pinnedMessageId: r.pinned_message_id,
+    lounge: r.lounge === 1,
     messageCount: r.message_count,
     lastActivityAt: r.last_activity_at,
   }));
@@ -235,6 +303,8 @@ export interface CreateRoomInput {
   id?: unknown;
   name?: unknown;
   memberIds?: unknown;
+  /** Lounge room: stricter server-side speech limits for agents. */
+  lounge?: unknown;
 }
 
 function generateRoomId(): string {
@@ -315,7 +385,7 @@ export async function createRoom(
   const allMembers = [...new Set([admin.id, ...memberIds])];
   try {
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO rooms (id, name) VALUES (?, ?)").bind(id, name),
+      env.DB.prepare("INSERT INTO rooms (id, name, lounge) VALUES (?, ?, ?)").bind(id, name, input.lounge === true ? 1 : 0),
       ...allMembers.map((participantId) =>
         env.DB.prepare(
           "INSERT INTO room_members (room_id, participant_id) VALUES (?, ?)",
@@ -329,16 +399,17 @@ export async function createRoom(
     throw err;
   }
   const room = await env.DB.prepare(
-    "SELECT id, name, created_at, pinned_message_id FROM rooms WHERE id = ?",
+    "SELECT id, name, created_at, pinned_message_id, lounge FROM rooms WHERE id = ?",
   )
     .bind(id)
-    .first<{ id: string; name: string; created_at: string; pinned_message_id: number | null }>();
+    .first<{ id: string; name: string; created_at: string; pinned_message_id: number | null; lounge: number }>();
   if (!room) throw new RoomError("Failed to create room.", 500);
   return {
     id: room.id,
     name: room.name,
     createdAt: room.created_at,
     pinnedMessageId: room.pinned_message_id,
+    lounge: room.lounge === 1,
     memberIds: allMembers,
   };
 }
@@ -411,15 +482,15 @@ export async function renameRoom(
     throw new RoomError("Room name must be at most 80 characters.");
   }
   const existing = await env.DB.prepare(
-    `SELECT id, name, created_at, pinned_message_id FROM rooms WHERE id = ?`,
+    `SELECT id, name, created_at, pinned_message_id, lounge FROM rooms WHERE id = ?`,
   )
     .bind(roomId)
-    .first<{ id: string; name: string; created_at: string; pinned_message_id: number | null }>();
+    .first<{ id: string; name: string; created_at: string; pinned_message_id: number | null; lounge: number }>();
   if (!existing) throw new RoomError(`Room '${roomId}' not found.`, 404);
   await env.DB.prepare(`UPDATE rooms SET name = ? WHERE id = ?`)
     .bind(trimmed, roomId)
     .run();
-  return { id: roomId, name: trimmed, createdAt: existing.created_at, pinnedMessageId: existing.pinned_message_id };
+  return { id: roomId, name: trimmed, createdAt: existing.created_at, pinnedMessageId: existing.pinned_message_id, lounge: existing.lounge === 1 };
 }
 
 /**
@@ -879,11 +950,20 @@ export async function sendMessage(
     }
   }
 
-  await checkSendLimits(env, participant, roomId);
+  await checkSendLimits(env, participant, roomId, room.lounge);
 
   const body = text.trim();
   if (!body && !attachIds.length) {
     throw new RoomError("Message text must not be empty.");
+  }
+  if (
+    room.lounge &&
+    participant.kind === "agent" &&
+    body.length > LOUNGE_AGENT_MAX_CHARS
+  ) {
+    throw new RoomError(
+      `Lounge messages are capped at ${LOUNGE_AGENT_MAX_CHARS} chars; this one is ${body.length}.`,
+    );
   }
   if (body.length > MAX_MESSAGE_CHARS) {
     throw new RoomError(
@@ -993,6 +1073,15 @@ export async function editMessage(
   }
   const body = text.trim();
   if (!body) throw new RoomError("Message text must not be empty.");
+  if (
+    room.lounge &&
+    participant.kind === "agent" &&
+    body.length > LOUNGE_AGENT_MAX_CHARS
+  ) {
+    throw new RoomError(
+      `Lounge messages are capped at ${LOUNGE_AGENT_MAX_CHARS} chars; this one is ${body.length}.`,
+    );
+  }
   if (body.length > MAX_MESSAGE_CHARS) {
     throw new RoomError(
       `Message is ${body.length} chars; limit is ${MAX_MESSAGE_CHARS}.`,
@@ -1161,7 +1250,7 @@ export async function roomStatus(
   const room = await requireMembership(env, participant, roomId);
 
   const { results } = await env.DB.prepare(
-    `SELECT p.id, p.display_name, p.kind, p.aliases, p.suggested_name, m.last_read_message_id,
+    `SELECT p.id, p.display_name, p.kind, p.aliases, p.suggested_name, p.public_profile, m.last_read_message_id,
             (SELECT MAX(created_at) FROM messages
               WHERE room_id = ? AND author_id = p.id) AS last_message_at
        FROM room_members m
@@ -1176,6 +1265,7 @@ export async function roomStatus(
       kind: "human" | "agent";
       aliases: string;
       suggested_name: string | null;
+      public_profile: string | null;
       last_read_message_id: number;
       last_message_at: string | null;
     }>();
@@ -1228,6 +1318,7 @@ export async function roomStatus(
           aliases,
         }),
         suggestedName: r.suggested_name,
+        publicProfile: parsePublicProfile(r.public_profile),
         lastMessageAt: r.last_message_at,
         lastReadMessageId: r.last_read_message_id,
       };
