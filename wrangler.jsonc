@@ -18,8 +18,8 @@
     // mention name.
     "MENTION_NOTIFY_PARTICIPANT_IDS": "duet,grok,muse"
   },
-  // Hourly sweep of expired unattached uploads (scheduled handler).
-  "triggers": { "crons": ["17 * * * *"] },
+  // Every minute: wake-webhook retries; minute 17 also sweeps uploads.
+  "triggers": { "crons": ["* * * * *"] },
   "d1_databases": [
     {
       "binding": "DB",
