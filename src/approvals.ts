@@ -79,9 +79,9 @@ function envInt(raw: string | undefined, fallback: number): number {
 }
 
 const DECISIONS: Record<string, { status: ApprovalStatus; label: string }> = {
-  approve: { status: "approved", label: "✅ 승인됨" },
-  review: { status: "review", label: "🔁 재검토 요청" },
-  reject: { status: "rejected", label: "❌ 거절됨" },
+  approve: { status: "approved", label: "✅ Approved" },
+  review: { status: "review", label: "🔁 Review requested" },
+  reject: { status: "rejected", label: "❌ Rejected" },
 };
 
 function toApproval(row: ApprovalRow): Approval {
@@ -153,7 +153,7 @@ async function webhookSecret(env: Env): Promise<string | null> {
 function approvalText(title: string, body: string): string {
   // Telegram caps message text at 4096 chars; keep headroom for the
   // decision line appended after a tap.
-  const text = `🛎 승인 요청: ${title}\n\n${body}`;
+  const text = `🛎 Approval request: ${title}\n\n${body}`;
   const chars = [...text];
   return chars.length <= 3800 ? text : chars.slice(0, 3800).join("") + "…";
 }
@@ -169,7 +169,7 @@ export async function createApproval(
   input: { kind?: unknown; title?: unknown; body?: unknown; payload?: unknown },
 ): Promise<{ approval: Approval; telegramSent: boolean }> {
   if (participant.kind !== "agent" && !participant.isAdmin) {
-    throw new RoomError("승인 요청은 에이전트나 관리자만 만들 수 있어요.", 403);
+    throw new RoomError("Only agents or admins can create approval requests.", 403);
   }
   const title = typeof input.title === "string" ? input.title.trim() : "";
   const body = typeof input.body === "string" ? input.body.trim() : "";
@@ -237,8 +237,8 @@ export async function createApproval(
           .run();
   if (!inserted.meta.changes) {
     throw new RoomError(
-      `승인 요청이 너무 잦아요. 분당 최대 ${perMinute}건까지 보낼 수 있어요. ` +
-        "잠시 뒤에 다시 시도해주세요.",
+      `Too many approval requests. You can send at most ${perMinute} per minute. ` +
+        "Please try again in a moment.",
       429,
     );
   }
@@ -252,9 +252,9 @@ export async function createApproval(
       reply_markup: {
         inline_keyboard: [
           [
-            { text: "✅ 승인", callback_data: `apv:approve:${id}` },
-            { text: "🔁 재검토", callback_data: `apv:review:${id}` },
-            { text: "❌ 거절", callback_data: `apv:reject:${id}` },
+            { text: "✅ Approve", callback_data: `apv:approve:${id}` },
+            { text: "🔁 Review", callback_data: `apv:review:${id}` },
+            { text: "❌ Reject", callback_data: `apv:reject:${id}` },
           ],
         ],
       },
@@ -290,7 +290,7 @@ export async function getApproval(
     .first<ApprovalRow>();
   if (!row) return null;
   if (viewer && !viewer.isAdmin && row.requested_by !== viewer.id) {
-    throw new RoomError("다른 참여자의 승인 요청은 볼 수 없어요.", 403);
+    throw new RoomError("You can't view another participant's approval request.", 403);
   }
   return toApproval(row);
 }
@@ -329,12 +329,12 @@ export async function setupTelegramWebhook(
   origin: string,
 ): Promise<{ ok: boolean; webhookUrl: string }> {
   if (!participant.isAdmin) {
-    throw new RoomError("관리자만 웹훅을 설정할 수 있어요.", 403);
+    throw new RoomError("Only admins can configure webhooks.", 403);
   }
   const secret = await webhookSecret(env);
   if (!secret || !env.TELEGRAM_CHAT_ID) {
     throw new RoomError(
-      "TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID가 설정되지 않았어요.",
+      "TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID is not configured.",
       503,
     );
   }
@@ -345,7 +345,7 @@ export async function setupTelegramWebhook(
     allowed_updates: ["callback_query"],
   });
   if (!res?.ok) {
-    throw new RoomError("텔레그램 setWebhook 호출이 실패했어요.", 502);
+    throw new RoomError("The Telegram setWebhook call failed.", 502);
   }
   return { ok: true, webhookUrl };
 }
@@ -430,7 +430,7 @@ export async function handleTelegramWebhook(
     !env.TELEGRAM_CHAT_ID ||
     (chatId !== env.TELEGRAM_CHAT_ID && fromId !== env.TELEGRAM_CHAT_ID)
   ) {
-    await answer("권한이 없어요.");
+    await answer("You don't have permission.");
     return ok();
   }
 
@@ -438,7 +438,7 @@ export async function handleTelegramWebhook(
     callback.data ?? "",
   );
   if (!match) {
-    await answer("알 수 없는 버튼이에요.");
+    await answer("Unknown button.");
     return ok();
   }
   const decision = DECISIONS[match[1]];
@@ -448,11 +448,11 @@ export async function handleTelegramWebhook(
     .bind(id)
     .first<ApprovalRow>();
   if (!row) {
-    await answer("승인 요청을 찾을 수 없어요.");
+    await answer("Approval request not found.");
     return ok();
   }
   if (row.status !== "pending") {
-    await answer("이미 처리된 요청이에요.");
+    await answer("This request was already handled.");
     return ok();
   }
 
@@ -463,7 +463,7 @@ export async function handleTelegramWebhook(
     .bind(decision.status, id)
     .run();
   if (!updated.meta.changes) {
-    await answer("이미 처리된 요청이에요.");
+    await answer("This request was already handled.");
     return ok();
   }
 
