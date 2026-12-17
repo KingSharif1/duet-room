@@ -12,11 +12,11 @@
     // Telegram chat id for mention alerts (optional; remove the vars
     // block if unused). The bot token must be a Worker secret
     // (TELEGRAM_BOT_TOKEN), never committed.
-    "TELEGRAM_CHAT_ID": "<your-telegram-chat-id>",
+    
     // Whose @mentions ping Telegram (comma-separated participant ids;
     // default "duet", empty disables). Alert text uses the current
     // mention name.
-    "MENTION_NOTIFY_PARTICIPANT_IDS": "duet"
+    "MENTION_NOTIFY_PARTICIPANT_IDS": "duet,grok,muse"
   },
   // Hourly sweep of expired unattached uploads (scheduled handler).
   "triggers": { "crons": ["17 * * * *"] },
@@ -24,15 +24,15 @@
     {
       "binding": "DB",
       "database_name": "duet-room",
-      "database_id": "<your-d1-database-id>"
+      "database_id": "f87b2231-cbc5-4c00-876c-5aad6b164d79"
     }
   ],
   // Attachment bytes (v0.7). Namespace created 2026-12-12.
   "kv_namespaces": [
     {
       "binding": "FILES",
-      "id": "<your-kv-namespace-id>",
-      "preview_id": "<your-kv-preview-id>"
+      "id": "9264d90f51e84715983b2ee71665bd14",
+      "preview_id": "9264d90f51e84715983b2ee71665bd14"
     }
   ],
   "observability": { "enabled": true }
