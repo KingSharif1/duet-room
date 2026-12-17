@@ -97,7 +97,7 @@ export function sanitizeFilename(raw: string): string {
 function requireFiles(env: Env): KVNamespace {
   if (!env.FILES) {
     throw new RoomError(
-      "파일 저장소(KV)가 아직 연결되지 않았어요. 관리자에게 알려주세요.",
+      "File storage (KV) isn't connected yet. Please tell the admin.",
       503,
     );
   }
@@ -148,18 +148,18 @@ export async function uploadFile(
   const contentType = ALLOWED_TYPES[ext];
   if (!contentType) {
     throw new RoomError(
-      `'.${ext || "?"}' 파일은 올릴 수 없어요. 이미지(png/jpg/gif/webp), ` +
-        "pdf, txt/md/csv/json, zip, mp3/wav/mp4, docx/xlsx/pptx만 가능해요. " +
-        "(실행 파일·스크립트·html·svg는 보안상 막혀 있어요.)",
+      `'.${ext || "?"}'  files can't be uploaded. Only images (png/jpg/gif/webp), ` +
+        "pdf, txt/md/csv/json, zip, mp3/wav/mp4, docx/xlsx/pptx are allowed. " +
+        "(Executables, scripts, html and svg are blocked for security.)",
       415,
     );
   }
   if (file.size === 0) {
-    throw new RoomError("빈 파일은 올릴 수 없어요.", 400);
+    throw new RoomError("Empty files can't be uploaded.", 400);
   }
   if (file.size > MAX_FILE_BYTES) {
     throw new RoomError(
-      `파일이 너무 커요. 최대 10MB까지 올릴 수 있어요. (지금 ${(file.size / 1024 / 1024).toFixed(1)}MB)`,
+      `File is too large. Max upload is 10MB. (currently ${(file.size / 1024 / 1024).toFixed(1)}MB)`,
       413,
     );
   }
@@ -181,8 +181,8 @@ export async function uploadFile(
     (usage?.upload_bytes ?? 0) + file.size > limits.bytes
   ) {
     throw new RoomError(
-      `오늘 업로드 한도에 닿았어요. (하루 최대 ${limits.count}개, ` +
-        `${Math.round(limits.bytes / 1024 / 1024)}MB) 내일 다시 올려주세요.`,
+      `You've hit today's upload limit. (max per day: ${limits.count} files, ` +
+        `${Math.round(limits.bytes / 1024 / 1024)}MB) Please upload again tomorrow.`,
       429,
     );
   }
@@ -231,13 +231,13 @@ export async function downloadFile(
   )
     .bind(fileId)
     .first<AttachmentRow>();
-  if (!row) throw new RoomError("파일을 찾을 수 없어요.", 404);
+  if (!row) throw new RoomError("File not found.", 404);
   // Membership in the file's room is the ACL (404-style, no leak).
   await requireMembership(env, participant, row.room_id);
   const kv = requireFiles(env);
 
   const bytes = await kv.get(row.id, "arrayBuffer");
-  if (!bytes) throw new RoomError("파일 내용을 찾을 수 없어요.", 404);
+  if (!bytes) throw new RoomError("File contents not found.", 404);
 
   const disposition = isInlineType(row.content_type) ? "inline" : "attachment";
   const encodedName = encodeURIComponent(row.name);
