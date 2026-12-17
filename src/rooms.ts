@@ -935,7 +935,7 @@ export async function sendMessage(
   const attachIds = [...new Set(attachmentIds ?? [])];
   if (attachIds.length > MAX_ATTACHMENTS_PER_MESSAGE) {
     throw new RoomError(
-      `첨부 파일은 한 번에 최대 ${MAX_ATTACHMENTS_PER_MESSAGE}개까지 보낼 수 있어요.`,
+      `You can attach at most ${MAX_ATTACHMENTS_PER_MESSAGE} files at a time.`,
     );
   }
   if (attachIds.length) {
@@ -949,7 +949,7 @@ export async function sendMessage(
       .all<{ id: string }>();
     if (results.length !== attachIds.length) {
       throw new RoomError(
-        "첨부할 수 없는 파일이 있어요. 본인이 이 방에 올린, 아직 보내지 않은 파일만 첨부할 수 있어요.",
+        "Some files can't be attached. You can only attach files you uploaded to this room that haven't been sent yet.",
         400,
       );
     }
@@ -1015,7 +1015,7 @@ export async function sendMessage(
         .bind(row.id)
         .run();
       throw new RoomError(
-        "첨부 파일이 이미 다른 메시지에 사용됐어요. 다시 시도해 주세요.",
+        "An attachment was already used in another message. Please try again.",
         409,
       );
     }
