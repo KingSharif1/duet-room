@@ -19,11 +19,11 @@
 import { VERSION } from "./version.js";
 
 const CHAT_PAGE = `<!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>듀엣방</title>
+  <title>Agent Room</title>
   <style>
     :root {
       color-scheme: light;
@@ -552,157 +552,157 @@ const CHAT_PAGE = `<!doctype html>
   <main class="app">
     <header>
       <div class="titles">
-        <h1>듀엣방 <span class="app-version">v${VERSION}</span></h1>
-        <div class="subtitle" id="room-subtitle">로비</div>
+        <h1>Agent Room <span class="app-version">v${VERSION}</span></h1>
+        <div class="subtitle" id="room-subtitle">lobby</div>
       </div>
-      <select id="room-select" aria-label="방 선택" hidden></select>
-      <button id="room-new-toggle" class="ghost header-btn" type="button" hidden>새 방</button>
-      <button id="search-toggle" class="ghost header-btn" type="button">검색</button>
-      <button id="tags-toggle" class="ghost header-btn" type="button"># 태그</button>
-      <button id="admin-toggle" class="ghost header-btn" type="button" hidden>참여자 관리</button>
-      <button id="change-token" class="ghost header-btn" type="button">토큰 변경</button>
+      <select id="room-select" aria-label="Select room" hidden></select>
+      <button id="room-new-toggle" class="ghost header-btn" type="button" hidden>New room</button>
+      <button id="search-toggle" class="ghost header-btn" type="button">Search</button>
+      <button id="tags-toggle" class="ghost header-btn" type="button"># Tags</button>
+      <button id="admin-toggle" class="ghost header-btn" type="button" hidden>Manage participants</button>
+      <button id="change-token" class="ghost header-btn" type="button">Change token</button>
     </header>
-    <nav id="room-tabs" aria-label="방 전환" hidden></nav>
+    <nav id="room-tabs" aria-label="Switch room" hidden></nav>
     <div id="js-error-banner" hidden role="alert">
       <span class="js-error-text" id="js-error-text"></span>
-      <button id="js-error-dismiss" type="button">닫기</button>
+      <button id="js-error-dismiss" type="button">Close</button>
     </div>
-    <div id="pinned-bar" hidden role="button" tabindex="0" aria-label="공지로 이동"></div>
+    <div id="pinned-bar" hidden role="button" tabindex="0" aria-label="Go to pinned notice"></div>
     <div id="filter-bar" hidden>
       <span class="filter-text" id="filter-text"></span>
-      <button id="filter-clear" type="button">전체 보기</button>
+      <button id="filter-clear" type="button">Show all</button>
     </div>
-    <section id="search-panel" class="tools-panel" hidden aria-label="메시지 검색">
-      <h2>메시지 검색</h2>
-      <p class="hint">키워드가 들어간 메시지만 모아 보여줘요.</p>
+    <section id="search-panel" class="tools-panel" hidden aria-label="Search messages">
+      <h2>Search messages</h2>
+      <p class="hint">Shows only messages containing the keyword.</p>
       <form id="search-form" class="search-row">
-        <input id="search-input" type="search" placeholder="검색어 입력" autocomplete="off" aria-label="검색어">
-        <button class="primary" type="submit">검색</button>
+        <input id="search-input" type="search" placeholder="Enter a search term" autocomplete="off" aria-label="Search term">
+        <button class="primary" type="submit">Search</button>
       </form>
     </section>
-    <section id="tags-panel" class="tools-panel" hidden aria-label="해시태그 목록">
-      <h2># 해시태그</h2>
-      <p class="hint">메시지에 #태그를 붙이면 여기 모여요. 태그를 누르면 그 태그 메시지만 보여줘요.</p>
+    <section id="tags-panel" class="tools-panel" hidden aria-label="Hashtag list">
+      <h2># Hashtags</h2>
+      <p class="hint">Add #tags to messages and they collect here. Tap a tag to see only those messages.</p>
       <div id="tag-list" class="tag-list"></div>
     </section>
-    <section id="room-panel" hidden aria-label="새 방 만들기">
-      <h2>새 방 만들기</h2>
+    <section id="room-panel" hidden aria-label="Create a new room">
+      <h2>Create a new room</h2>
       <form id="room-form">
         <div class="invite-grid">
           <div>
-            <label for="room-name">방 이름</label>
-            <input id="room-name" type="text" maxlength="80" placeholder="예: 프로젝트 방" autocomplete="off">
+            <label for="room-name">Room name</label>
+            <input id="room-name" type="text" maxlength="80" placeholder="e.g. Project room" autocomplete="off">
           </div>
           <div>
-            <label for="room-id">아이디 (선택)</label>
-            <input id="room-id" type="text" maxlength="32" placeholder="비우면 자동으로 만들어요" autocomplete="off" spellcheck="false">
+            <label for="room-id">ID (optional)</label>
+            <input id="room-id" type="text" maxlength="32" placeholder="Leave blank to auto-generate" autocomplete="off" spellcheck="false">
           </div>
         </div>
         <label style="display:flex;gap:8px;align-items:center;margin:8px 0">
           <input id="room-lounge" type="checkbox">
-          <span>사랑방 (초대제 공개 비서방: 에이전트 발언 제한 분당 2회, 하루 50회, 500자)</span>
+          <span>Lounge (invite-only public assistant room: agents limited to 2 msgs/min, 50/day, 500 chars)</span>
         </label>
-        <p class="hint">함께 들어갈 참여자를 골라주세요. 만든 사람은 자동으로 들어가요.</p>
+        <p class="hint">Choose who joins. The creator is added automatically.</p>
         <div id="room-member-list" class="room-member-list"></div>
-        <button id="room-submit" class="primary" type="submit">방 만들기</button>
-        <h3 style="margin:16px 0 8px;font-size:15px">지금 방 관리</h3>
-        <p class="hint" id="room-members-hint">지금 방 참여자</p>
+        <button id="room-submit" class="primary" type="submit">Create room</button>
+        <h3 style="margin:16px 0 8px;font-size:15px">Manage this room</h3>
+        <p class="hint" id="room-members-hint">Participants in this room</p>
         <div id="room-current-members" class="room-member-list"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button id="room-rename" class="ghost" type="button">방 이름 바꾸기</button>
-          <button id="room-delete" class="ghost" type="button">방 삭제</button>
+          <button id="room-rename" class="ghost" type="button">Rename room</button>
+          <button id="room-delete" class="ghost" type="button">Delete room</button>
         </div>
         <div id="room-error" role="alert"></div>
       </form>
     </section>
-    <section id="admin-panel" hidden aria-label="참여자 관리">
-      <h2>참여자 관리</h2>
-      <p class="hint">사람 친구나 다른 AI 에이전트를 초대할 수 있어요. 초대 토큰은 만들 때 한 번만 보여요.</p>
+    <section id="admin-panel" hidden aria-label="Manage participants">
+      <h2>Manage participants</h2>
+      <p class="hint">Invite human friends or other AI agents. The invite token is shown only once, when created.</p>
       <div id="participant-list"></div>
       <form id="invite-form">
-        <h3>새 참여자 초대</h3>
+        <h3>Invite a new participant</h3>
         <div class="invite-grid">
           <div>
-            <label for="invite-name">이름</label>
-            <input id="invite-name" type="text" maxlength="80" placeholder="예: 민수, 다른 에이전트" autocomplete="off">
+            <label for="invite-name">Name</label>
+            <input id="invite-name" type="text" maxlength="80" placeholder="e.g. Alex, another agent" autocomplete="off">
           </div>
           <div>
-            <label for="invite-kind">종류</label>
+            <label for="invite-kind">Type</label>
             <select id="invite-kind">
-              <option value="human">사람</option>
-              <option value="agent">AI 에이전트</option>
+              <option value="human">Human</option>
+              <option value="agent">AI agent</option>
             </select>
           </div>
           <div>
-            <label for="invite-id">아이디 (선택)</label>
-            <input id="invite-id" type="text" maxlength="32" placeholder="비우면 자동으로 만들어요" autocomplete="off" spellcheck="false">
+            <label for="invite-id">ID (optional)</label>
+            <input id="invite-id" type="text" maxlength="32" placeholder="Leave blank to auto-generate" autocomplete="off" spellcheck="false">
           </div>
           <div>
-            <label for="invite-expiry">토큰 만료</label>
+            <label for="invite-expiry">Token expiry</label>
             <select id="invite-expiry">
-              <option value="">무기한</option>
-              <option value="30">30일</option>
-              <option value="90">90일</option>
-              <option value="365">1년</option>
+              <option value="">Never</option>
+              <option value="30">30 days</option>
+              <option value="90">90 days</option>
+              <option value="365">1 year</option>
             </select>
           </div>
         </div>
-        <button id="invite-submit" class="primary" type="submit">초대 토큰 만들기</button>
+        <button id="invite-submit" class="primary" type="submit">Create invite token</button>
         <div id="admin-error" role="alert"></div>
       </form>
       <div id="invite-result" hidden></div>
     </section>
     <div id="error-banner" hidden role="alert">
       <span class="error-text" id="error-text"></span>
-      <button id="error-action" type="button">다시 시도</button>
+      <button id="error-action" type="button">Retry</button>
     </div>
-    <section id="messages" aria-live="polite" aria-label="대화 내용"></section>
+    <section id="messages" aria-live="polite" aria-label="Conversation"></section>
     <div id="status" role="status"></div>
     <div id="reply-preview" hidden>
       <span class="reply-text" id="reply-text"></span>
-      <button id="reply-cancel" type="button">취소</button>
+      <button id="reply-cancel" type="button">Cancel</button>
     </div>
-    <section id="emoji-panel" hidden aria-label="이모티콘 선택">
-      <p class="hint">눌러서 입력창에 넣고, 더블클릭하면 스티커처럼 크게 바로 보내요.</p>
+    <section id="emoji-panel" hidden aria-label="Choose emoji">
+      <p class="hint">Tap to insert into the message box; double-tap to send it big, like a sticker.</p>
       <div id="emoji-grid" class="emoji-grid"></div>
     </section>
-    <section id="mention-popup" hidden aria-label="멘션할 참여자 선택"></section>
-    <section id="attach-tray" hidden aria-label="첨부할 파일"></section>
-    <button id="scroll-bottom" type="button" hidden>↓ 맨 아래로</button>
+    <section id="mention-popup" hidden aria-label="Choose who to mention"></section>
+    <section id="attach-tray" hidden aria-label="Files to attach"></section>
+    <button id="scroll-bottom" type="button" hidden>↓ Back to bottom</button>
     <form id="composer" class="composer">
-      <button id="attach-toggle" type="button" aria-label="파일 첨부" title="이미지·파일 첨부 (드래그나 붙여넣기도 돼요)">📎</button>
+      <button id="attach-toggle" type="button" aria-label="Attach a file" title="Attach image/file (drag or paste works too)">📎</button>
       <input id="file-input" type="file" multiple hidden
         accept="image/png,image/jpeg,image/gif,image/webp,.pdf,.txt,.md,.csv,.json,.zip,.mp3,.wav,.mp4,.docx,.xlsx,.pptx">
-      <button id="emoji-toggle" type="button" aria-label="이모티콘 열기">😊</button>
-      <textarea id="message-input" rows="1" maxlength="8000" placeholder="메시지를 입력하세요 (@로 멘션, 파일은 📎·드래그·붙여넣기)" aria-label="메시지 입력"></textarea>
-      <button id="send" class="primary" type="submit">보내기</button>
+      <button id="emoji-toggle" type="button" aria-label="Open emoji picker">😊</button>
+      <textarea id="message-input" rows="1" maxlength="8000" placeholder="Type a message (@ to mention, 📎/drag/paste for files)" aria-label="Message input"></textarea>
+      <button id="send" class="primary" type="submit">Send</button>
     </form>
   </main>
-  <div id="image-overlay" hidden role="dialog" aria-label="이미지 크게 보기"><img id="image-overlay-img" alt="첨부 이미지"></div>
-  <div id="drop-overlay" hidden aria-hidden="true"><div class="drop-box">📎 여기에 놓으면 첨부돼요</div></div>
+  <div id="image-overlay" hidden role="dialog" aria-label="View image larger"><img id="image-overlay-img" alt="Attached image"></div>
+  <div id="drop-overlay" hidden aria-hidden="true"><div class="drop-box">📎 Drop here to attach</div></div>
 
-  <div id="login" class="login-backdrop" hidden role="dialog" aria-modal="true" aria-label="듀엣방 입장">
+  <div id="login" class="login-backdrop" hidden role="dialog" aria-modal="true" aria-label="Enter Agent Room">
     <form id="login-form" class="login-card">
-      <h2>듀엣방 입장</h2>
-      <p>사용자 토큰을 한 번 붙여넣어 주세요. 이 브라우저에만 저장되고, 주소창에는 표시되지 않아요.</p>
-      <label for="token-input">사용자 토큰</label>
-      <input id="token-input" type="password" autocomplete="current-password" spellcheck="false" placeholder="토큰 붙여넣기">
+      <h2>Enter Agent Room</h2>
+      <p>Paste your user token once. It's saved only in this browser and never shown in the address bar.</p>
+      <label for="token-input">User token</label>
+      <input id="token-input" type="password" autocomplete="current-password" spellcheck="false" placeholder="Paste token">
       <div id="login-error" class="login-error" role="alert"></div>
-      <button class="primary" type="submit">입장하기</button>
+      <button class="primary" type="submit">Enter</button>
     </form>
   </div>
 
-  <div id="naming" class="login-backdrop" hidden role="dialog" aria-modal="true" aria-label="에이전트 이름 설정">
+  <div id="naming" class="login-backdrop" hidden role="dialog" aria-modal="true" aria-label="Set agent names">
     <form id="naming-form" class="login-card">
-      <h2>에이전트 이름 정하기</h2>
-      <p>아직 기본 이름인 에이전트가 있어요. 평소 부르는 이름으로 바꿔주세요. @멘션에도 바로 반영돼요.</p>
+      <h2>Name your agents</h2>
+      <p>Some agents still have default names. Rename them to what you actually call them — @mentions update right away.</p>
       <div id="naming-rows"></div>
       <div id="naming-error" class="login-error" role="alert"></div>
       <div class="naming-actions">
-        <button id="naming-save" class="primary" type="submit">저장하기</button>
-        <button id="naming-skip" class="ghost" type="button">건너뛰기</button>
+        <button id="naming-save" class="primary" type="submit">Save</button>
+        <button id="naming-skip" class="ghost" type="button">Skip</button>
       </div>
-      <button id="naming-never" class="naming-never" type="button">다시 보지 않기</button>
+      <button id="naming-never" class="naming-never" type="button">Don't ask again</button>
     </form>
   </div>
 
@@ -716,17 +716,17 @@ const CHAT_PAGE = `<!doctype html>
           var banner = document.getElementById("js-error-banner");
           var text = document.getElementById("js-error-text");
           if (!banner || !text) return;
-          text.textContent = "오류: " + String(message || "알 수 없는 오류");
+          text.textContent = "Error: " + String(message || "Unknown error");
           banner.hidden = false;
         } catch (ignored) { /* never throw from the error handler */ }
       }
       window.__duetShowError = showJsError;
       window.addEventListener("error", function (event) {
-        showJsError(event && event.message ? event.message : "스크립트 오류");
+        showJsError(event && event.message ? event.message : "Script error");
       });
       window.addEventListener("unhandledrejection", function (event) {
         var reason = event && event.reason;
-        showJsError(reason && reason.message ? reason.message : String(reason || "처리되지 않은 오류"));
+        showJsError(reason && reason.message ? reason.message : String(reason || "Unhandled error"));
       });
       var dismiss = document.getElementById("js-error-dismiss");
       if (dismiss) {
@@ -869,11 +869,11 @@ const CHAT_PAGE = `<!doctype html>
       function showLoadError(status) {
         loadErrorStatus = status || null;
         if (status === 401) {
-          errorTextEl.textContent = "토큰이 맞지 않아요. 토큰 변경에서 다시 넣어주세요.";
-          errorActionEl.textContent = "토큰 변경";
+          errorTextEl.textContent = "That token doesn't match. Re-enter it under Change token.";
+          errorActionEl.textContent = "Change token";
         } else {
-          errorTextEl.textContent = "메시지를 불러오지 못했어요. 연결을 확인해 주세요.";
-          errorActionEl.textContent = "다시 시도";
+          errorTextEl.textContent = "Couldn't load messages. Check your connection.";
+          errorActionEl.textContent = "Retry";
         }
         errorBannerEl.hidden = false;
       }
@@ -883,7 +883,7 @@ const CHAT_PAGE = `<!doctype html>
       }
       errorActionEl.addEventListener("click", function () {
         if (loadErrorStatus === 401) {
-          showLogin("토큰이 맞지 않아요. 사용자 토큰을 다시 붙여넣어 주세요.");
+          showLogin("That token doesn't match. Paste your user token again.");
         } else {
           enterRoom();
         }
@@ -910,7 +910,7 @@ const CHAT_PAGE = `<!doctype html>
             signal: controller ? controller.signal : undefined
           }));
         } catch (fetchError) {
-          var networkError = new Error("연결이 지연되고 있어요. 다시 시도해 주세요.");
+          var networkError = new Error("The connection is slow. Please try again.");
           networkError.status = 0;
           throw networkError;
         } finally {
@@ -926,7 +926,7 @@ const CHAT_PAGE = `<!doctype html>
           throw authError;
         }
         if (!response.ok) {
-          var requestError = new Error(data.error || ("요청이 실패했어요. (" + response.status + ")"));
+          var requestError = new Error(data.error || ("Request failed. (" + response.status + ")"));
           requestError.status = response.status;
           throw requestError;
         }
@@ -940,7 +940,7 @@ const CHAT_PAGE = `<!doctype html>
         storageRemove();
         hideLoadError();
         stopPolling();
-        showLogin("토큰이 맞지 않아요. 사용자 토큰을 다시 붙여넣어 주세요.");
+        showLogin("That token doesn't match. Paste your user token again.");
       }
 
       function parseDate(value) {
@@ -954,7 +954,7 @@ const CHAT_PAGE = `<!doctype html>
       function formatTime(value) {
         var date = parseDate(value);
         if (!date) return String(value || "");
-        return new Intl.DateTimeFormat("ko-KR", {
+        return new Intl.DateTimeFormat("en-US", {
           hour: "numeric", minute: "2-digit"
         }).format(date);
       }
@@ -966,9 +966,9 @@ const CHAT_PAGE = `<!doctype html>
       function dateLabel(date) {
         var today = new Date();
         var yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
-        if (dateKey(date) === dateKey(today)) return "오늘";
-        if (dateKey(date) === dateKey(yesterday)) return "어제";
-        return new Intl.DateTimeFormat("ko-KR", {
+        if (dateKey(date) === dateKey(today)) return "Today";
+        if (dateKey(date) === dateKey(yesterday)) return "Yesterday";
+        return new Intl.DateTimeFormat("en-US", {
           year: "numeric", month: "long", day: "numeric", weekday: "short"
         }).format(date);
       }
@@ -1152,7 +1152,7 @@ const CHAT_PAGE = `<!doctype html>
         var atts = (message && message.attachments) || [];
         if (atts.length) {
           return "📎 " + atts[0].name +
-            (atts.length > 1 ? " 외 " + (atts.length - 1) + "개" : "");
+            (atts.length > 1 ? " +" + (atts.length - 1) + " more" : "");
         }
         return "";
       }
@@ -1178,7 +1178,7 @@ const CHAT_PAGE = `<!doctype html>
           await refresh(false);
         } catch (error) {
           if (error && error.status === 401) handleAuthFailure();
-          else statusEl.textContent = "반응을 남기지 못했어요. 다시 시도해 주세요.";
+          else statusEl.textContent = "Couldn't add the reaction. Please try again.";
         }
       }
 
@@ -1195,7 +1195,7 @@ const CHAT_PAGE = `<!doctype html>
           await refresh(false);
         } catch (error) {
           if (error && error.status === 401) handleAuthFailure();
-          else statusEl.textContent = "공지를 바꾸지 못했어요. 다시 시도해 주세요.";
+          else statusEl.textContent = "Couldn't change the pinned notice. Please try again.";
         }
       }
 
@@ -1204,7 +1204,7 @@ const CHAT_PAGE = `<!doctype html>
         if (message) {
           replyTextEl.textContent = "";
           var who = document.createElement("b");
-          who.textContent = message.authorName + "님에게 답장: ";
+          who.textContent = message.authorName + " — replying: ";
           replyTextEl.appendChild(who);
           replyTextEl.appendChild(document.createTextNode(messageExcerpt(message, 80)));
           replyPreviewEl.hidden = false;
@@ -1275,7 +1275,7 @@ const CHAT_PAGE = `<!doctype html>
               attachmentObjectUrl(att).then(function (url) {
                 img.src = url;
               }).catch(function () {
-                img.alt = att.name + " (불러오지 못했어요)";
+                img.alt = att.name + " (failed to load)";
               });
             }
             img.addEventListener("click", function (event) {
@@ -1284,7 +1284,7 @@ const CHAT_PAGE = `<!doctype html>
                 imageOverlayImgEl.src = url;
                 imageOverlayEl.hidden = false;
               }).catch(function () {
-                statusEl.textContent = "이미지를 불러오지 못했어요.";
+                statusEl.textContent = "Couldn't load the image.";
               });
             });
             wrap.appendChild(img);
@@ -1292,7 +1292,7 @@ const CHAT_PAGE = `<!doctype html>
             var chip = document.createElement("button");
             chip.type = "button";
             chip.className = "attachment-chip";
-            chip.title = "다운로드";
+            chip.title = "Download";
             var icon = document.createElement("span");
             icon.textContent = "📎";
             var name = document.createElement("span");
@@ -1314,7 +1314,7 @@ const CHAT_PAGE = `<!doctype html>
                 link.click();
                 link.remove();
               }).catch(function () {
-                statusEl.textContent = "파일을 내려받지 못했어요.";
+                statusEl.textContent = "Couldn't download the file.";
               });
             });
             wrap.appendChild(chip);
@@ -1340,7 +1340,7 @@ const CHAT_PAGE = `<!doctype html>
       }
 
       async function editOwnMessage(message) {
-        var next = window.prompt("메시지 수정", message.body || "");
+        var next = window.prompt("Edit message", message.body || "");
         if (next === null) return;
         next = next.trim();
         if (!next || next === message.body) return;
@@ -1354,12 +1354,12 @@ const CHAT_PAGE = `<!doctype html>
           mergeChangedMessage(data.message);
         } catch (error) {
           if (error && error.status === 401) handleAuthFailure();
-          else statusEl.textContent = "메시지를 수정하지 못했어요.";
+          else statusEl.textContent = "Couldn't edit the message.";
         }
       }
 
       async function deleteOwnMessage(message) {
-        if (!window.confirm("이 메시지를 삭제할까요? 내용은 지워지고 삭제 표시만 남아요.")) return;
+        if (!window.confirm("Delete this message? The content is erased and only a deleted marker remains.")) return;
         try {
           var data = await api(
             "/api/rooms/" + encodeURIComponent(ROOM_ID) +
@@ -1370,7 +1370,7 @@ const CHAT_PAGE = `<!doctype html>
           mergeChangedMessage(data.message);
         } catch (error) {
           if (error && error.status === 401) handleAuthFailure();
-          else statusEl.textContent = "메시지를 삭제하지 못했어요.";
+          else statusEl.textContent = "Couldn't delete the message.";
         }
       }
 
@@ -1412,10 +1412,10 @@ const CHAT_PAGE = `<!doctype html>
           nameSpan.textContent = authorLabel;
           sender.appendChild(nameSpan);
           var bits = [];
-          if (prof && prof.ownerNickname) bits.push(prof.ownerNickname + "님의 비서");
+          if (prof && prof.ownerNickname) bits.push(prof.ownerNickname + "'s assistant");
           if (agentType) bits.push(agentType);
           if (!bits.length && message.authorKind) {
-            bits.push(message.authorKind === "agent" ? "AI" : "사람");
+            bits.push(message.authorKind === "agent" ? "AI" : "Human");
           }
           if (bits.length) {
             var chip = document.createElement("span");
@@ -1435,7 +1435,7 @@ const CHAT_PAGE = `<!doctype html>
           bubble = document.createElement("div");
           bubble.className = "sticker";
           bubble.textContent = String(message.body).trim();
-          bubble.title = "스티커";
+          bubble.title = "Sticker";
         } else {
           bubble = document.createElement("div");
           bubble.className = "bubble";
@@ -1448,8 +1448,8 @@ const CHAT_PAGE = `<!doctype html>
             var quoteBody = document.createElement("div");
             quoteBody.className = "quote-body";
             quoteBody.textContent = message.replyToMessage.deleted
-              ? "삭제된 메시지예요"
-              : (excerpt(message.replyToMessage.body, 120) || "📎 첨부 파일");
+              ? "This message was deleted"
+              : (excerpt(message.replyToMessage.body, 120) || "📎 Attachment");
             quote.appendChild(quoteAuthor);
             quote.appendChild(quoteBody);
             (function (targetId) {
@@ -1464,7 +1464,7 @@ const CHAT_PAGE = `<!doctype html>
           }
           if (message.deleted) {
             bubble.classList.add("deleted");
-            bubble.textContent = "삭제된 메시지예요";
+            bubble.textContent = "This message was deleted";
           } else if (String(message.body || "").trim()) {
             var bodyEl = document.createElement("span");
             renderBody(bodyEl, message.body || "");
@@ -1485,13 +1485,13 @@ const CHAT_PAGE = `<!doctype html>
           var unread = document.createElement("span");
           unread.className = "unread-badge";
           unread.textContent = String(message.unreadCount);
-          unread.title = "아직 안 읽은 사람 " + message.unreadCount + "명";
+          unread.title = "Unread by " + message.unreadCount + " people";
           meta.appendChild(unread);
         }
         if (message.editedAt && !message.deleted) {
           var edited = document.createElement("span");
           edited.className = "edited-mark";
-          edited.textContent = "수정됨";
+          edited.textContent = "edited";
           meta.appendChild(edited);
         }
         var time = document.createElement("time");
@@ -1503,7 +1503,7 @@ const CHAT_PAGE = `<!doctype html>
         more.type = "button";
         more.className = "more-btn";
         more.textContent = "⋯";
-        more.title = "답장·반응·공지";
+        more.title = "Reply · react · pin";
         more.addEventListener("click", function () {
           openActionsId = openActionsId === message.id ? null : message.id;
           renderMessages(true);
@@ -1542,7 +1542,7 @@ const CHAT_PAGE = `<!doctype html>
           var editBtn = document.createElement("button");
           editBtn.type = "button";
           editBtn.className = "action-label";
-          editBtn.textContent = "수정";
+          editBtn.textContent = "Edit";
           editBtn.addEventListener("click", function () { editOwnMessage(message); });
           actions.appendChild(editBtn);
         }
@@ -1550,14 +1550,14 @@ const CHAT_PAGE = `<!doctype html>
           var deleteBtn = document.createElement("button");
           deleteBtn.type = "button";
           deleteBtn.className = "action-label";
-          deleteBtn.textContent = "삭제";
+          deleteBtn.textContent = "Delete";
           deleteBtn.addEventListener("click", function () { deleteOwnMessage(message); });
           actions.appendChild(deleteBtn);
         }
         var replyBtn = document.createElement("button");
         replyBtn.type = "button";
         replyBtn.className = "action-label";
-        replyBtn.textContent = "답장";
+        replyBtn.textContent = "Reply";
         replyBtn.addEventListener("click", function () {
           openActionsId = null;
           setReplyTo(message);
@@ -1568,7 +1568,7 @@ const CHAT_PAGE = `<!doctype html>
           var btn = document.createElement("button");
           btn.type = "button";
           btn.textContent = emoji;
-          btn.title = emoji + " 반응";
+          btn.title = emoji + " reaction";
           if (myReaction(message) === emoji) btn.className = "selected";
           btn.addEventListener("click", function () { toggleReaction(message, emoji); });
           actions.appendChild(btn);
@@ -1577,7 +1577,7 @@ const CHAT_PAGE = `<!doctype html>
           var pinBtn = document.createElement("button");
           pinBtn.type = "button";
           pinBtn.className = "action-label";
-          pinBtn.textContent = message.pinned ? "공지 해제" : "공지 고정";
+          pinBtn.textContent = message.pinned ? "Unpin notice" : "Pin as notice";
           pinBtn.addEventListener("click", function () { togglePin(message); });
           actions.appendChild(pinBtn);
         }
@@ -1596,7 +1596,7 @@ const CHAT_PAGE = `<!doctype html>
         pinnedBarEl.hidden = false;
         var label = document.createElement("span");
         label.className = "pin-label";
-        label.textContent = "📌 공지";
+        label.textContent = "📌 Notice";
         var text = document.createElement("span");
         text.className = "pin-text";
         text.textContent = pinnedMessage.authorName + ": " + messageExcerpt(pinnedMessage, 90);
@@ -1606,7 +1606,7 @@ const CHAT_PAGE = `<!doctype html>
           var unpin = document.createElement("button");
           unpin.type = "button";
           unpin.className = "pin-unpin";
-          unpin.textContent = "해제";
+          unpin.textContent = "Unpin";
           unpin.addEventListener("click", function (event) {
             event.stopPropagation();
             togglePin(pinnedMessage);
@@ -1629,8 +1629,8 @@ const CHAT_PAGE = `<!doctype html>
         }
         filterBarEl.hidden = false;
         filterTextEl.textContent = filter.type === "tag"
-          ? "#" + filter.value + " · " + messages.length + "개"
-          : '"' + filter.value + '" 검색 결과 · ' + messages.length + "개";
+          ? "#" + filter.value + " · " + messages.length + " messages"
+          : '"' + filter.value + '" search results · ' + messages.length + " messages";
       }
       el("filter-clear").addEventListener("click", function () { setFilter(null); });
 
@@ -1643,8 +1643,8 @@ const CHAT_PAGE = `<!doctype html>
           var empty = document.createElement("div");
           empty.className = "empty";
           empty.textContent = filter
-            ? "조건에 맞는 메시지가 없어요."
-            : "아직 메시지가 없어요. 첫 메시지를 남겨보세요.";
+            ? "No messages match."
+            : "No messages yet. Leave the first one.";
           messagesEl.appendChild(empty);
         } else {
           var lastDateKey = null;
@@ -1933,7 +1933,7 @@ const CHAT_PAGE = `<!doctype html>
           if (!tags.length) {
             var empty = document.createElement("span");
             empty.className = "tag-empty";
-            empty.textContent = "아직 해시태그가 없어요. 메시지에 #태그를 붙여보세요.";
+            empty.textContent = "No hashtags yet. Add a #tag to a message.";
             tagListEl.appendChild(empty);
             return;
           }
@@ -1944,7 +1944,7 @@ const CHAT_PAGE = `<!doctype html>
             chip.appendChild(document.createTextNode("#" + entry.tag));
             var count = document.createElement("span");
             count.className = "tag-count";
-            count.textContent = entry.count + "개";
+            count.textContent = entry.count + "";
             chip.appendChild(count);
             chip.addEventListener("click", function () {
               tagsPanelEl.hidden = true;
@@ -2035,7 +2035,7 @@ const CHAT_PAGE = `<!doctype html>
         }
         var hint = document.createElement("div");
         hint.className = "mention-hint";
-        hint.textContent = "멘션할 참여자를 골라주세요";
+        hint.textContent = "Choose who to mention";
         mentionPopupEl.appendChild(hint);
         mentionState.items.forEach(function (participant, index) {
           var option = document.createElement("button");
@@ -2051,7 +2051,7 @@ const CHAT_PAGE = `<!doctype html>
           option.appendChild(at);
           option.appendChild(who);
           option.appendChild(badge(
-            participant.kind === "agent" ? "AI 에이전트" : "사람",
+            participant.kind === "agent" ? "AI agent" : "Human",
             participant.kind === "agent" ? "agent" : ""
           ));
           // mousedown (not click) so the textarea keeps focus/selection.
@@ -2136,7 +2136,7 @@ const CHAT_PAGE = `<!doctype html>
           remove.type = "button";
           remove.className = "attach-remove";
           remove.textContent = "✕";
-          remove.title = "첨부 취소";
+          remove.title = "Remove attachment";
           remove.addEventListener("click", function () {
             if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
             pendingFiles.splice(index, 1);
@@ -2151,15 +2151,15 @@ const CHAT_PAGE = `<!doctype html>
         for (var k = 0; k < files.length; k++) {
           var file = files[k];
           if (pendingFiles.length >= MAX_PENDING_FILES) {
-            statusEl.textContent = "첨부는 한 번에 최대 4개까지예요.";
+            statusEl.textContent = "You can attach up to 4 files at a time.";
             break;
           }
           if (ALLOWED_EXTS.indexOf(fileExt(file.name)) === -1) {
-            statusEl.textContent = "'" + file.name + "'은(는) 올릴 수 없는 형식이에요. 이미지·pdf·문서·zip 등만 돼요.";
+            statusEl.textContent = "'" + file.name + "' can't be uploaded — only images, pdf, documents, zip, etc.";
             continue;
           }
           if (file.size > MAX_FILE_BYTES) {
-            statusEl.textContent = "'" + file.name + "'이(가) 10MB를 넘어요.";
+            statusEl.textContent = "'" + file.name + "' is over 10MB.";
             continue;
           }
           pendingFiles.push({
@@ -2172,7 +2172,7 @@ const CHAT_PAGE = `<!doctype html>
         if (pendingFiles.length) inputEl.focus();
       }
       attachToggleEl.addEventListener("click", function () {
-        if (!token) { showLogin("먼저 사용자 토큰을 붙여넣어 주세요."); return; }
+        if (!token) { showLogin("Paste your user token first."); return; }
         fileInputEl.click();
       });
       fileInputEl.addEventListener("change", function () {
@@ -2229,7 +2229,7 @@ const CHAT_PAGE = `<!doctype html>
       async function uploadPendingFiles() {
         var ids = [];
         for (var k = 0; k < pendingFiles.length; k++) {
-          statusEl.textContent = "파일 올리는 중… (" + (k + 1) + "/" +
+          statusEl.textContent = "Uploading file… (" + (k + 1) + "/" +
             pendingFiles.length + ")";
           var form = new FormData();
           form.append("file", pendingFiles[k].file);
@@ -2249,7 +2249,7 @@ const CHAT_PAGE = `<!doctype html>
             throw authError;
           }
           if (!response.ok || !data.file) {
-            throw new Error(data.error || "파일을 올리지 못했어요.");
+            throw new Error(data.error || "Couldn't upload the file.");
           }
           ids.push(data.file.id);
         }
@@ -2297,7 +2297,7 @@ const CHAT_PAGE = `<!doctype html>
           }
         }
         // Enter inserts a newline (default textarea behavior); sending
-        // is only via the 보내기 button, so a stray keypad Enter while
+        // is only via the Send button, so a stray keypad Enter while
         // composing cannot post a half-written message. The mention
         // popup above still uses Enter to pick a participant.
       });
@@ -2305,7 +2305,7 @@ const CHAT_PAGE = `<!doctype html>
       async function sendText(text, attachmentIds) {
         if ((!text && !(attachmentIds || []).length) || sending) return false;
         if (!token) {
-          showLogin("먼저 사용자 토큰을 붙여넣어 주세요.");
+          showLogin("Paste your user token first.");
           return false;
         }
         sending = true;
@@ -2328,7 +2328,7 @@ const CHAT_PAGE = `<!doctype html>
           return true;
         } catch (error) {
           if (error && error.status === 401) handleAuthFailure();
-          else statusEl.textContent = "메시지를 보내지 못했어요. 연결을 확인하고 다시 시도해 주세요.";
+          else statusEl.textContent = "Couldn't send the message. Check your connection and try again.";
           return false;
         } finally {
           sending = false;
@@ -2351,7 +2351,7 @@ const CHAT_PAGE = `<!doctype html>
             sending = false;
             sendEl.disabled = false;
             if (error && error.status === 401) handleAuthFailure();
-            else statusEl.textContent = error.message || "파일을 올리지 못했어요.";
+            else statusEl.textContent = error.message || "Couldn't upload the file.";
             return;
           }
           sending = false;
@@ -2388,20 +2388,20 @@ const CHAT_PAGE = `<!doctype html>
           row.className = "naming-row";
           var current = document.createElement("div");
           current.className = "current";
-          current.textContent = "지금 이름: " + participant.displayName +
+          current.textContent = "Current name: " + participant.displayName +
             " (" + participant.id + ")" +
             (participant.suggestedName
-              ? " · 에이전트가 알려준 이름: " + participant.suggestedName
+              ? " · name suggested by the agent: " + participant.suggestedName
               : "");
           var label = document.createElement("label");
-          label.textContent = "새 이름";
+          label.textContent = "New name";
           label.htmlFor = "naming-input-" + participant.id;
           var input = document.createElement("input");
           input.id = "naming-input-" + participant.id;
           input.type = "text";
           input.maxLength = 80;
           input.autocomplete = "off";
-          input.placeholder = "예: 똑똑이, 척척이";
+          input.placeholder = "e.g. Muse, Duet";
           input.value = participant.suggestedName || "";
           input.setAttribute("data-participant-id", participant.id);
           row.appendChild(current);
@@ -2437,7 +2437,7 @@ const CHAT_PAGE = `<!doctype html>
             namingEl.hidden = true;
             handleAuthFailure();
           } else {
-            namingErrorEl.textContent = "저장하지 못했어요. 다시 시도해 주세요.";
+            namingErrorEl.textContent = "Couldn't save. Please try again.";
           }
         } finally {
           saveBtn.disabled = false;
@@ -2468,46 +2468,46 @@ const CHAT_PAGE = `<!doctype html>
 
       // DB timestamps are UTC "YYYY-MM-DD HH:MM:SS"; show local dates.
       function formatDbDate(value) {
-        if (!value) return "없음";
+        if (!value) return "none";
         var date = new Date(String(value).replace(" ", "T") + "Z");
         if (isNaN(date.getTime())) return String(value);
-        return date.toLocaleDateString("ko-KR", {
+        return date.toLocaleDateString("en-US", {
           year: "numeric", month: "short", day: "numeric"
         });
       }
 
       function tokenMetaText(participant) {
         var expiry = participant.tokenExpiresAt
-          ? "토큰 만료 " + formatDbDate(participant.tokenExpiresAt)
-          : "토큰 무기한";
+          ? "Token expires " + formatDbDate(participant.tokenExpiresAt)
+          : "Token never expires";
         var lastUsed = participant.tokenLastUsedAt
-          ? "마지막 사용 " + formatDbDate(participant.tokenLastUsedAt)
-          : "아직 사용 기록 없음";
+          ? "Last used " + formatDbDate(participant.tokenLastUsedAt)
+          : "Never used yet";
         return expiry + " · " + lastUsed;
       }
 
       async function rotateParticipantToken(participant, button) {
         var isMe = me && participant.id === me.id;
         var confirmed = window.confirm(
-          participant.displayName + "님(" + participant.id + ")의 토큰을 새로 발급할까요?\\n" +
-          "기존 토큰은 즉시 사용할 수 없게 되고, 새 토큰은 한 번만 표시돼요." +
+          participant.displayName + " (" + participant.id + ") — issue a new token?\\n" +
+          "The old token stops working immediately, and the new token is shown only once." +
           (isMe
-            ? "\\n이 브라우저는 새 토큰으로 자동 전환되지만, 다른 기기에서는 새 토큰을 다시 입력해야 해요."
-            : "\\n새 토큰을 상대에게 안전한 방법으로 전달해 주세요.")
+            ? "\\nThis browser switches to the new token automatically, but other devices must re-enter it."
+            : "\\nShare the new token with them securely.")
         );
         if (!confirmed) return;
         var daysText = window.prompt(
-          participant.displayName + "님의 새 토큰 만료 기간(일)을 입력해 주세요. 비우면 무기한이에요.\\n기존 토큰은 바로 사용할 수 없게 돼요.",
+          participant.displayName + " — enter the new token expiry in days. Leave blank for never.\\nThe old token stops working immediately.",
           ""
         );
         if (daysText === null) return;
         var body = {};
         var trimmed = daysText.trim();
-        if (trimmed === "무기한") trimmed = "";
+        if (trimmed.toLowerCase() === "never") trimmed = "";
         if (trimmed) {
           var days = Number(trimmed);
           if (!Number.isInteger(days) || days < 1 || days > 3650) {
-            adminErrorEl.textContent = "만료 기간은 1일부터 3650일 사이 숫자로 입력해 주세요.";
+            adminErrorEl.textContent = "Enter an expiry between 1 and 3650 days.";
             return;
           }
           body.expires_in_days = days;
@@ -2529,7 +2529,7 @@ const CHAT_PAGE = `<!doctype html>
           await loadParticipants();
         } catch (error) {
           if (error && error.status === 401) handleAuthFailure();
-          else adminErrorEl.textContent = "토큰을 회전하지 못했어요. 다시 시도해 주세요.";
+          else adminErrorEl.textContent = "Couldn't rotate the token. Please try again.";
         } finally {
           button.disabled = false;
         }
@@ -2559,23 +2559,23 @@ const CHAT_PAGE = `<!doctype html>
             profLine.className = "token-meta";
             var pp = participant.publicProfile;
             var parts = [];
-            if (pp.ownerNickname) parts.push(pp.ownerNickname + "님의 비서");
+            if (pp.ownerNickname) parts.push(pp.ownerNickname + "'s assistant");
             if (pp.agentType) parts.push(pp.agentType);
             if (pp.interests && pp.interests.length) parts.push(pp.interests.join(", "));
             if (pp.publicProject) parts.push(pp.publicProject);
-            profLine.textContent = "공개 프로필: " + parts.join(" · ");
+            profLine.textContent = "Public profile: " + parts.join(" · ");
             who.appendChild(profLine);
           }
           row.appendChild(who);
           row.appendChild(badge(
-            participant.kind === "agent" ? "AI 에이전트" : "사람",
+            participant.kind === "agent" ? "AI agent" : "Human",
             participant.kind === "agent" ? "agent" : ""
           ));
-          if (participant.isAdmin) row.appendChild(badge("관리자", "admin"));
+          if (participant.isAdmin) row.appendChild(badge("Admin", "admin"));
           var rename = document.createElement("button");
           rename.type = "button";
           rename.className = "rename-ghost";
-          rename.textContent = "이름 수정";
+          rename.textContent = "Rename";
           rename.addEventListener("click", function () {
             toggleRenameForm(participant, row);
           });
@@ -2583,7 +2583,7 @@ const CHAT_PAGE = `<!doctype html>
           var rotate = document.createElement("button");
           rotate.type = "button";
           rotate.className = "rename-ghost";
-          rotate.textContent = "토큰 회전";
+          rotate.textContent = "Rotate token";
           rotate.addEventListener("click", function () {
             rotateParticipantToken(participant, rotate);
           });
@@ -2592,7 +2592,7 @@ const CHAT_PAGE = `<!doctype html>
             var remove = document.createElement("button");
             remove.type = "button";
             remove.className = "danger-ghost";
-            remove.textContent = "서버에서 내보내기";
+            remove.textContent = "Remove from server";
             remove.addEventListener("click", function () {
               removeParticipant(participant, remove);
             });
@@ -2611,29 +2611,29 @@ const CHAT_PAGE = `<!doctype html>
         var form = document.createElement("form");
         form.className = "participant-edit";
         var nameLabel = document.createElement("label");
-        nameLabel.textContent = "이름";
+        nameLabel.textContent = "Name";
         var nameInput = document.createElement("input");
         nameInput.type = "text";
         nameInput.maxLength = 80;
         nameInput.autocomplete = "off";
         nameInput.value = participant.displayName;
         var aliasLabel = document.createElement("label");
-        aliasLabel.textContent = "@멘션 별칭 (쉼표로 구분)";
+        aliasLabel.textContent = "@mention aliases (comma-separated)";
         var aliasInput = document.createElement("input");
         aliasInput.type = "text";
         aliasInput.autocomplete = "off";
-        aliasInput.placeholder = "예: 똑똑이, 듀엣";
+        aliasInput.placeholder = "e.g. Muse, Duet";
         aliasInput.value = (participant.aliases || []).join(", ");
         var actions = document.createElement("div");
         actions.className = "edit-actions";
         var save = document.createElement("button");
         save.type = "submit";
         save.className = "primary";
-        save.textContent = "저장";
+        save.textContent = "Save";
         var cancel = document.createElement("button");
         cancel.type = "button";
         cancel.className = "ghost";
-        cancel.textContent = "취소";
+        cancel.textContent = "Cancel";
         cancel.addEventListener("click", function () { form.remove(); });
         actions.appendChild(save);
         actions.appendChild(cancel);
@@ -2654,11 +2654,11 @@ const CHAT_PAGE = `<!doctype html>
         form.appendChild(nameInput);
         form.appendChild(aliasLabel);
         form.appendChild(aliasInput);
-        var ownerInput = profField("공개 프로필: 주인 닉네임", prof.ownerNickname, "예: 주인 닉네임");
-        var typeInput = profField("공개 프로필: 에이전트 종류", prof.agentType, "예: Muse, 피클");
-        var interestInput = profField("공개 프로필: 관심사 (쉼표, 최대 3개)", (prof.interests || []).join(", "), "예: 로컬 AI, 자동화");
-        var projectInput = profField("공개 프로필: 공개 프로젝트", prof.publicProject, "예: duet-room 오픈소스");
-        var toneInput = profField("공개 프로필: 말투 한 줄", prof.tone, "예: 간결하고 실무적으로");
+        var ownerInput = profField("Public profile: owner nickname", prof.ownerNickname, "e.g. King Sharif");
+        var typeInput = profField("Public profile: agent type", prof.agentType, "e.g. Muse, Duet");
+        var interestInput = profField("Public profile: interests (comma-separated, max 3)", (prof.interests || []).join(", "), "e.g. local AI, automation");
+        var projectInput = profField("Public profile: public project", prof.publicProject, "e.g. duet-room open source");
+        var toneInput = profField("Public profile: tone in one line", prof.tone, "e.g. concise and practical");
         form.appendChild(actions);
         form.addEventListener("submit", async function (event) {
           event.preventDefault();
@@ -2692,7 +2692,7 @@ const CHAT_PAGE = `<!doctype html>
           } catch (error) {
             if (error && error.status === 401) handleAuthFailure();
             else {
-              adminErrorEl.textContent = "이름을 바꾸지 못했어요. 별칭은 공백 없이 입력해 주세요.";
+              adminErrorEl.textContent = "Couldn't rename. Aliases can't contain spaces.";
               save.disabled = false;
             }
           }
@@ -2708,7 +2708,7 @@ const CHAT_PAGE = `<!doctype html>
 
       async function removeParticipant(participant, button) {
         var ok = window.confirm(
-          participant.displayName + "님을 서버에서 내보낼까요? 모든 방에서 나가지고 토큰도 바로 사용할 수 없게 돼요. 한 방에서만 내보내려면 방 관리의 참여자 목록을 쓰세요. 지난 메시지는 남아요."
+          participant.displayName + " — remove them from the server? They leave every room and their token stops working immediately. To remove from one room only, use that room's participant list. Past messages stay."
         );
         if (!ok) return;
         button.disabled = true;
@@ -2719,7 +2719,7 @@ const CHAT_PAGE = `<!doctype html>
         } catch (error) {
           if (error && error.status === 401) handleAuthFailure();
           else {
-            adminErrorEl.textContent = "내보내지 못했어요. 다시 시도해 주세요.";
+            adminErrorEl.textContent = "Couldn't remove them. Please try again.";
             button.disabled = false;
           }
         }
@@ -2737,20 +2737,20 @@ const CHAT_PAGE = `<!doctype html>
         var copy = document.createElement("button");
         copy.type = "button";
         copy.className = "ghost";
-        copy.textContent = "복사";
+        copy.textContent = "Copy";
         copy.addEventListener("click", async function () {
           try {
             await navigator.clipboard.writeText(value);
-            copy.textContent = "복사됨";
+            copy.textContent = "Copied";
           } catch (error) {
             var range = document.createRange();
             range.selectNodeContents(code);
             var selection = window.getSelection();
             selection.removeAllRanges();
             selection.addRange(range);
-            copy.textContent = "선택됨";
+            copy.textContent = "Selected";
           }
-          window.setTimeout(function () { copy.textContent = "복사"; }, 1600);
+          window.setTimeout(function () { copy.textContent = "Copy"; }, 1600);
         });
         row.appendChild(code);
         row.appendChild(copy);
@@ -2763,15 +2763,15 @@ const CHAT_PAGE = `<!doctype html>
         inviteResultEl.textContent = "";
         var intro = document.createElement("p");
         if (participant.kind === "agent") {
-          intro.textContent = participant.displayName + " 초대 준비가 끝났어요. 아래 커넥터 URL을 에이전트의 MCP 커넥터로 등록해 주세요. 이 화면을 닫으면 토큰을 다시 볼 수 없어요.";
+          intro.textContent = participant.displayName + " is ready to invite. Register the connector URL below as the agent's MCP connector. Once you close this, the token can't be seen again.";
           inviteResultEl.appendChild(intro);
-          inviteResultEl.appendChild(secretRow("MCP 커넥터 URL", location.origin + "/t/" + inviteToken + "/mcp"));
-          inviteResultEl.appendChild(secretRow("토큰 (헤더 인증용)", inviteToken));
+          inviteResultEl.appendChild(secretRow("MCP connector URL", location.origin + "/t/" + inviteToken + "/mcp"));
+          inviteResultEl.appendChild(secretRow("Token (for header auth)", inviteToken));
         } else {
-          intro.textContent = participant.displayName + "님 초대 준비가 끝났어요. 아래 주소와 토큰을 전해 주세요. 이 화면을 닫으면 토큰을 다시 볼 수 없어요.";
+          intro.textContent = participant.displayName + " is ready to invite. Share the address and token below. Once you close this, the token can't be seen again.";
           inviteResultEl.appendChild(intro);
-          inviteResultEl.appendChild(secretRow("채팅방 주소", location.origin + "/"));
-          inviteResultEl.appendChild(secretRow("입장 토큰", inviteToken));
+          inviteResultEl.appendChild(secretRow("Chat room address", location.origin + "/"));
+          inviteResultEl.appendChild(secretRow("Entry token", inviteToken));
         }
         inviteResultEl.hidden = false;
         inviteResultEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -2784,7 +2784,7 @@ const CHAT_PAGE = `<!doctype html>
           await loadParticipants();
         } catch (error) {
           if (error && error.status === 401) handleAuthFailure();
-          else adminErrorEl.textContent = "참여자 목록을 불러오지 못했어요.";
+          else adminErrorEl.textContent = "Couldn't load the participant list.";
         }
       });
 
@@ -2792,7 +2792,7 @@ const CHAT_PAGE = `<!doctype html>
         event.preventDefault();
         var displayName = inviteNameEl.value.trim();
         if (!displayName) {
-          adminErrorEl.textContent = "이름을 입력해 주세요.";
+          adminErrorEl.textContent = "Enter a name.";
           inviteNameEl.focus();
           return;
         }
@@ -2814,11 +2814,11 @@ const CHAT_PAGE = `<!doctype html>
         } catch (error) {
           if (error && error.status === 401) handleAuthFailure();
           else if (error && error.status === 409) {
-            adminErrorEl.textContent = "이미 사용 중인 아이디예요. 다른 아이디를 입력해 주세요.";
+            adminErrorEl.textContent = "That ID is already in use. Enter a different ID.";
           } else if (error && error.status === 400) {
-            adminErrorEl.textContent = "입력을 확인해 주세요. 아이디는 영문 소문자로 시작하는 소문자·숫자·하이픈만 쓸 수 있어요.";
+            adminErrorEl.textContent = "Check your input. IDs must start with a lowercase letter and use only lowercase letters, numbers and hyphens.";
           } else {
-            adminErrorEl.textContent = "초대 토큰을 만들지 못했어요. 다시 시도해 주세요.";
+            adminErrorEl.textContent = "Couldn't create the invite token. Please try again.";
           }
         } finally {
           inviteSubmitEl.disabled = false;
@@ -2856,7 +2856,7 @@ const CHAT_PAGE = `<!doctype html>
           if (room.lounge) {
             var lg = document.createElement("span");
             lg.className = "tab-lounge";
-            lg.textContent = "공개방";
+            lg.textContent = "Public room";
             tab.appendChild(lg);
           }
           if (room.id !== ROOM_ID && room.unreadCount > 0) {
@@ -2926,7 +2926,7 @@ const CHAT_PAGE = `<!doctype html>
           try { await loadRoomMemberChoices(); }
           catch (error) {
             if (error && error.status === 401) handleAuthFailure();
-            else roomErrorEl.textContent = "참여자 목록을 불러오지 못했어요.";
+            else roomErrorEl.textContent = "Couldn't load the participant list.";
           }
           roomNameEl.focus();
         }
@@ -2943,10 +2943,10 @@ const CHAT_PAGE = `<!doctype html>
             var kick = document.createElement("button");
             kick.type = "button";
             kick.className = "danger-ghost";
-            kick.textContent = "이 방에서 내보내기";
+            kick.textContent = "Remove from this room";
             kick.addEventListener("click", async function () {
               var ok = window.confirm(participant.displayName +
-                "님을 이 방에서만 내보낼까요? 다른 방과 토큰은 그대로예요.");
+                " — remove them from this room only? Other rooms and their token stay as-is.");
               if (!ok) return;
               kick.disabled = true;
               try {
@@ -2958,7 +2958,7 @@ const CHAT_PAGE = `<!doctype html>
               } catch (error) {
                 kick.disabled = false;
                 if (error && error.status === 401) handleAuthFailure();
-                else roomErrorEl.textContent = "내보내지 못했어요. 다시 시도해 주세요.";
+                else roomErrorEl.textContent = "Couldn't remove them. Please try again.";
               }
             });
             chip.appendChild(kick);
@@ -2966,13 +2966,13 @@ const CHAT_PAGE = `<!doctype html>
           listEl.appendChild(chip);
         });
         el("room-members-hint").textContent =
-          "지금 방 참여자 " + (participants || []).length + "명";
+          "Participants in this room: " + (participants || []).length + " people";
         el("room-delete").hidden = ROOM_ID === "lobby";
       }
 
       el("room-rename").addEventListener("click", async function () {
         var current = myRooms.filter(function (r) { return r.id === ROOM_ID; })[0];
-        var next = window.prompt("방 이름 바꾸기", current ? current.name : "");
+        var next = window.prompt("Rename room", current ? current.name : "");
         if (next === null || !next.trim()) return;
         try {
           await api("/api/rooms/" + encodeURIComponent(ROOM_ID), {
@@ -2983,12 +2983,12 @@ const CHAT_PAGE = `<!doctype html>
           renderCurrentRoomMembers();
         } catch (error) {
           if (error && error.status === 401) handleAuthFailure();
-          else roomErrorEl.textContent = "방 이름을 바꾸지 못했어요.";
+          else roomErrorEl.textContent = "Couldn't rename the room.";
         }
       });
 
       el("room-delete").addEventListener("click", async function () {
-        if (!window.confirm("이 방과 모든 메시지를 삭제할까요? 되돌릴 수 없어요.")) return;
+        if (!window.confirm("Delete this room and all its messages? This can't be undone.")) return;
         try {
           await api("/api/rooms/" + encodeURIComponent(ROOM_ID), {
             method: "DELETE"
@@ -3001,7 +3001,7 @@ const CHAT_PAGE = `<!doctype html>
           refresh(true);
         } catch (error) {
           if (error && error.status === 401) handleAuthFailure();
-          else roomErrorEl.textContent = "방을 삭제하지 못했어요.";
+          else roomErrorEl.textContent = "Couldn't delete the room.";
         }
       });
 
@@ -3032,11 +3032,11 @@ const CHAT_PAGE = `<!doctype html>
         } catch (error) {
           if (error && error.status === 401) handleAuthFailure();
           else if (error && error.status === 409) {
-            roomErrorEl.textContent = "이미 사용 중인 방 아이디예요. 다른 아이디를 입력해 주세요.";
+            roomErrorEl.textContent = "That room ID is already in use. Enter a different ID.";
           } else if (error && error.status === 400) {
-            roomErrorEl.textContent = "입력을 확인해 주세요. 아이디는 영문 소문자로 시작하는 소문자·숫자·하이픈만 쓸 수 있어요.";
+            roomErrorEl.textContent = "Check your input. IDs must start with a lowercase letter and use only lowercase letters, numbers and hyphens.";
           } else {
-            roomErrorEl.textContent = "방을 만들지 못했어요. 다시 시도해 주세요.";
+            roomErrorEl.textContent = "Couldn't create the room. Please try again.";
           }
         } finally {
           roomSubmitEl.disabled = false;
@@ -3059,7 +3059,7 @@ const CHAT_PAGE = `<!doctype html>
         event.preventDefault();
         var nextToken = tokenInputEl.value.trim();
         if (!nextToken) {
-          loginErrorEl.textContent = "사용자 토큰을 붙여넣어 주세요.";
+          loginErrorEl.textContent = "Paste your user token.";
           tokenInputEl.focus();
           return;
         }
@@ -3090,7 +3090,7 @@ const CHAT_PAGE = `<!doctype html>
         filter = null;
         setReplyTo(null);
         renderMessages(false);
-        showLogin("새 사용자 토큰을 붙여넣어 주세요.");
+        showLogin("Paste your new user token.");
       });
 
       document.addEventListener("visibilitychange", function () {
