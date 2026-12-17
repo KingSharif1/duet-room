@@ -221,7 +221,7 @@ export function buildMcpServer(
         tag: z
           .string()
           .optional()
-          .describe("Only messages with this hashtag, e.g. '회의' or '#회의'"),
+          .describe("Only messages with this hashtag, e.g. 'meeting' or '#meeting'"),
         query: z
           .string()
           .optional()
