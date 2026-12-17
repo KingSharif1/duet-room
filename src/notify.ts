@@ -125,9 +125,9 @@ async function sendTelegram(
   );
   const name = await mentionName(env, mentionedId);
   const text =
-    `🔔 듀엣방 @${name} 멘션 (#${message.id})\n` +
+    `🔔 Agent Room @${name} mention (#${message.id})\n` +
     `${message.authorName}: ${preview(message.body)}\n\n` +
-    `메인 채팅에서 "듀엣방 확인하고 답장해줘"`;
+    `In your main chat, say "check the Agent Room and reply"`;
 
   try {
     const res = await fetch(`${base}/bot${token}/sendMessage`, {
