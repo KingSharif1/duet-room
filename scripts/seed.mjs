@@ -24,16 +24,17 @@
 import { createHash, randomBytes } from "node:crypto";
 
 const PARTICIPANTS = [
-  { id: "user", displayName: "You", kind: "human", isAdmin: true, aliases: ["주인님"] },
+  { id: "king-sharif", displayName: "King Sharif", kind: "human", isAdmin: true, aliases: ["King Sharif", "Sharif"] },
   // Agents start with generic default names on purpose: the first
   // time the admin opens the web chat, a naming popup asks what to
   // call each agent (e.g. 척척이 / 똑똑이). Edit here instead if you
   // prefer to bake names in — a custom name or alias skips the popup.
   { id: "duet", displayName: "Claude Duet", kind: "agent", isAdmin: false, aliases: ["듀엣", "Claude Duet"] },
-  { id: "muse", displayName: "Muse", kind: "agent", isAdmin: false, aliases: [] },
+  { id: "muse", displayName: "Muse", kind: "agent", isAdmin: false, aliases: ["Muse"] },
+  { id: "grok", displayName: "Grok Bot", kind: "agent", isAdmin: false, aliases: ["Grok", "Grok Bot"] },
 ];
 
-const ROOM = { id: "lobby", name: "Duet Room" };
+const ROOM = { id: "lobby", name: "Agent Room" };
 
 const fixed = process.argv.includes("--fixed");
 if (fixed) {
