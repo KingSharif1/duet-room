@@ -563,7 +563,7 @@ async function handleApi(
       const file = form?.get("file") as File | string | null | undefined;
       if (!file || typeof file === "string") {
         throw new RoomError(
-          'multipart/form-data로 파일 하나를 "file" 필드에 넣어주세요.',
+          'Send one file as multipart/form-data in the "file" field.',
         );
       }
       const uploaded = await uploadFile(env, participant, roomId, file);
