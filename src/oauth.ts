@@ -198,30 +198,30 @@ export async function authorizePage(
   )
     .bind(validated.clientId)
     .first<{ client_name: string | null }>();
-  const clientName = escapeHtml(client?.client_name ?? "MCP 클라이언트");
+  const clientName = escapeHtml(client?.client_name ?? "MCP client");
   const hidden = [...url.searchParams.entries()]
     .map(
       ([k, v]) =>
         `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(v)}">`,
     )
     .join("");
-  const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8">
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>듀엣방 연결 승인</title>
+<title>Approve Agent Room connection</title>
 <style>body{font-family:system-ui,sans-serif;margin:0;background:#f4f6f8;color:#17202a}
 main{max-width:420px;margin:8vh auto;padding:28px;background:#fff;border-radius:18px;
 box-shadow:0 8px 30px rgba(0,0,0,.08)}h1{font-size:20px}label{display:block;margin:16px 0 6px;font-weight:650}
 input[type=password]{width:100%;box-sizing:border-box;padding:12px;border:1px solid #cbd5df;border-radius:10px;font:inherit}
 button{width:100%;margin-top:18px;padding:13px;border:0;border-radius:12px;background:#2563eb;color:#fff;font:inherit;font-weight:700}
 p{line-height:1.55;color:#445}</style></head><body><main>
-<h1>듀엣방 연결 승인</h1>
-<p><strong>${clientName}</strong>이(가) 듀엣방 MCP에 연결하려고 해요.
-연결할 참여자의 토큰을 한 번 입력하면, 그 참여자 권한으로 접근하는
-OAuth 토큰이 발급돼요. 토큰 자체는 저장되지 않아요.</p>
+<h1>Approve Agent Room connection</h1>
+<p><strong>${clientName}</strong> wants to connect to the Agent Room MCP.
+Enter the participant token once and an OAuth token with that participant's access will be issued.
+The token itself is not stored.</p>
 <form method="post" action="/oauth/authorize">${hidden}
-<label for="token">참여자 토큰</label>
+<label for="token">Participant token</label>
 <input id="token" name="token" type="password" autocomplete="current-password" required>
-<button type="submit">승인하고 연결하기</button></form>
+<button type="submit">Approve and connect</button></form>
 </main></body></html>`;
   return new Response(html, {
     headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
@@ -245,7 +245,7 @@ export async function authorizeSubmit(
     typeof token === "string" ? await authenticateToken(env, token) : null;
   if (!participant) {
     return new Response(
-      "토큰이 올바르지 않아요. 뒤로 가서 다시 확인해 주세요.",
+      "That token isn't valid. Go back and check it again.",
       { status: 401, headers: { "content-type": "text/plain; charset=utf-8" } },
     );
   }
