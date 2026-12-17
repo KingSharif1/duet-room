@@ -74,6 +74,17 @@ import { cleanupUnattachedFiles, downloadFile, uploadFile } from "./files.js";
 import { buildMcpServer } from "./mcp.js";
 import { notifyMention } from "./notify.js";
 import {
+  ackMention,
+  claimMentions,
+  deleteParticipantWebhook,
+  pendingMentions,
+  recordMentions,
+  retryDueWakes,
+  setParticipantWebhook,
+  waitForMention,
+  wakeStatus,
+} from "./wake.js";
+import {
   authorizationServerMetadata,
   authorizePage,
   authorizeSubmit,
@@ -433,6 +444,99 @@ async function handleApi(
     );
   }
 
+  // Wake-on-tag REST mirror (src/wake.ts): ledger claim/ack,
+  // long-poll wait, status, per-participant webhook registration.
+  if (parts[1] === "wake" && parts.length === 3) {
+    const action = parts[2];
+    if (action === "status" && request.method === "GET") {
+      void retryDueWakes(env);
+      return json(await wakeStatus(env, participant));
+    }
+    if (action === "pending" && request.method === "GET") {
+      return json({
+        wakes: await pendingMentions(
+          env,
+          participant,
+          url.searchParams.get("room_id") ?? undefined,
+        ),
+      });
+    }
+    if (action === "claim" && request.method === "POST") {
+      const payload = (await readJsonBody(request)) as {
+        room_id?: unknown;
+        limit?: unknown;
+        lease_seconds?: unknown;
+      } | null;
+      return json({
+        wakes: await claimMentions(env, participant, {
+          roomId:
+            typeof payload?.room_id === "string" ? payload.room_id : undefined,
+          limit: typeof payload?.limit === "number" ? payload.limit : undefined,
+          leaseSeconds:
+            typeof payload?.lease_seconds === "number"
+              ? payload.lease_seconds
+              : undefined,
+        }),
+      });
+    }
+    if (action === "wait" && request.method === "GET") {
+      return json(
+        await waitForMention(env, participant, {
+          roomId: url.searchParams.get("room_id") ?? undefined,
+          timeoutSeconds: Number(url.searchParams.get("timeout") ?? 50),
+          anyMessage: url.searchParams.get("any") === "1",
+          sinceMessageId: url.searchParams.has("since")
+            ? Number(url.searchParams.get("since"))
+            : undefined,
+        }),
+      );
+    }
+  }
+  if (
+    parts[1] === "wake" &&
+    parts.length === 4 &&
+    parts[3] === "ack" &&
+    request.method === "POST"
+  ) {
+    return json(
+      await ackMention(env, participant, decodeURIComponent(parts[2])),
+    );
+  }
+  if (
+    parts.length === 4 &&
+    parts[1] === "participants" &&
+    parts[3] === "webhook"
+  ) {
+    const participantId = decodeURIComponent(parts[2]);
+    if (request.method === "POST") {
+      const payload = (await readJsonBody(request)) as {
+        url?: unknown;
+        auth_bearer?: unknown;
+      } | null;
+      if (typeof payload?.url !== "string") {
+        throw new RoomError(
+          'Body must be JSON: { "url": "https://...", "auth_bearer"?: "..." }',
+        );
+      }
+      // Signing secret returned exactly once. Never log it.
+      return json(
+        await setParticipantWebhook(env, participant, participantId, {
+          url: payload.url,
+          authBearer:
+            typeof payload.auth_bearer === "string"
+              ? payload.auth_bearer
+              : null,
+        }),
+        201,
+      );
+    }
+    if (request.method === "DELETE") {
+      return json(
+        await deleteParticipantWebhook(env, participant, participantId),
+      );
+    }
+  }
+
   if (parts.length === 2 && parts[1] === "rooms" && request.method === "GET") {
     return json({ rooms: await listRooms(env, participant) });
   }
@@ -555,6 +659,7 @@ async function handleApi(
         attachmentIds,
       );
       notifyMention(env, ctx, sent);
+      recordMentions(env, ctx, sent);
       dispatchWebhooks(env, ctx, "message.created", sent);
       return json({ sent }, 201);
     }
@@ -650,6 +755,7 @@ async function handleApi(
       const edited = await editMessage(
         env, participant, roomId, messageId, payload.text,
       );
+      recordMentions(env, ctx, edited);
       dispatchWebhooks(env, ctx, "message.edited", edited);
       return json({ message: edited });
     }
@@ -700,11 +806,16 @@ export default {
    * backstop for quiet rooms, not the only path.
    */
   async scheduled(
-    _event: ScheduledController,
+    event: ScheduledController,
     env: Env,
     ctx: ExecutionContext,
   ): Promise<void> {
-    ctx.waitUntil(cleanupUnattachedFiles(env).catch(() => {}));
+    // Every minute: retry due wake webhooks (backoff ledger).
+    ctx.waitUntil(retryDueWakes(env));
+    // Hourly (minute 17): sweep expired unattached uploads.
+    if (new Date(event.scheduledTime).getUTCMinutes() === 17) {
+      ctx.waitUntil(cleanupUnattachedFiles(env).catch(() => {}));
+    }
   },
 
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
